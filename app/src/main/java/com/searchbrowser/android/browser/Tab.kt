@@ -163,7 +163,7 @@ class Tab(
         pendingUrl = null
         savedBundle = null
         val restored = state?.let(wv::restoreState)
-        if (restored == null && url != null) wv.loadUrl(url)
+        if (url != null && (restored == null || wv.url.isNullOrBlank())) wv.loadUrl(url)
     }
 
     fun saveStateBytes(): ByteArray? {
