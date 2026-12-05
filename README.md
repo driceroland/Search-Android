@@ -1,5 +1,7 @@
 # Search for Android
 
+> **Status: early, community-built.** This port was contributed by [@lymanballif](https://github.com/lymanballif) and is being reviewed and tested by the Search team. It is not on the Play Store yet, and no build here is official. Issues and pull requests are welcome.
+
 A small, fast, quiet native Android browser built with **Kotlin + Jetpack Compose + Android System WebView (`androidx.webkit`)**, engineered for full feature parity with [`Search-iOS`](https://github.com/driceroland/Search-iOS).
 
 ## Architecture (Gold-Standard Native Android)
