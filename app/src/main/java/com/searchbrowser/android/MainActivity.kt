@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams
 import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +29,7 @@ import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.design.Palette
 import com.searchbrowser.android.design.SearchTheme
+import com.searchbrowser.android.design.Strings
 import com.searchbrowser.android.ui.BrowserShell
 
 class MainActivity : AppCompatActivity() {
@@ -36,6 +38,7 @@ class MainActivity : AppCompatActivity() {
         get() = (application as SearchApplication).browser
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private val webMediaPermissions = WebMediaPermissions(this)
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -60,6 +63,7 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        Strings.appLocale = resources.configuration.locales[0]
         browser.attachActivity(this)
         wireActivityCallbacks()
         registerBackNavigation()
@@ -105,7 +109,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Strings.appLocale = resources.configuration.locales[0]
+    }
+
     private fun wireActivityCallbacks() {
+        browser.mediaPermissions = webMediaPermissions
         browser.onRequestFileChooser = { callback, intent ->
             fileUploadCallback?.onReceiveValue(null)
             fileUploadCallback = callback
@@ -209,6 +219,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        webMediaPermissions.close()
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
         super.onDestroy()

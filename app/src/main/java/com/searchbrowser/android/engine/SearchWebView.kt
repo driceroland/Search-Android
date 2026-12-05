@@ -20,7 +20,6 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.searchbrowser.android.data.Prefs
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 sealed class ScrollEvent {
     data class By(val dyPx: Float) : ScrollEvent()
@@ -65,11 +64,11 @@ class SearchWebView(
     internal var onBeforeLoad: ((String) -> Unit)? = null
 
     private val defaultUserAgent: String
-    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
-    private val density = activity.resources.displayMetrics.density
-    private val pullReachPx = 80f * density
-    private val swipeReachPx = 110f * density
-    private val edgeDeadzonePx = 28f * density
+    private val touchSlop get() = ViewConfiguration.get(context).scaledTouchSlop
+    private val density get() = resources.displayMetrics.density
+    private val pullReachPx get() = 80f * density
+    private val swipeReachPx get() = 110f * density
+    private val edgeDeadzonePx get() = 28f * density
 
     private val docStartHandlers = mutableListOf<ScriptHandler>()
     private var documentStartScripts = emptyList<DocumentStartScript>()
@@ -172,13 +171,9 @@ class SearchWebView(
     fun captureSnapshot(fillColor: Int): Bitmap? {
         if (width <= 0 || height <= 0) return null
         return runCatching {
-            val snapshotWidth = width.coerceAtMost(720)
-            val scale = snapshotWidth.toFloat() / width
-            val snapshotHeight = (height * scale).roundToInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(snapshotWidth, snapshotHeight, Bitmap.Config.RGB_565)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
             val canvas = Canvas(bmp)
             canvas.drawColor(fillColor)
-            canvas.scale(scale, scale)
             canvas.translate(-scrollX.toFloat(), -scrollY.toFloat())
             draw(canvas)
             bmp

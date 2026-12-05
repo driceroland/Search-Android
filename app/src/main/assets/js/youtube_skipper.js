@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  if (["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"].indexOf(location.hostname) < 0) return;
+  if (!/(^|\.)youtube(?:-nocookie)?\.com$/i.test(location.hostname)) return;
   var held = new WeakMap();
   function look(event) {
     var video = event.target;

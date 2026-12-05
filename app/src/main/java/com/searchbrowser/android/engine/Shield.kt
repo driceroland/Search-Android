@@ -71,14 +71,16 @@ object Shield {
         "/youtubei/v1/player/ad_break", "/pcs/activeview",
     )
 
-    private val youtubeHosts = setOf(
-        "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
-        "youtube-nocookie.com", "www.youtube-nocookie.com",
-    )
+    private val youtubeDomains = setOf("youtube.com", "youtube-nocookie.com")
 
-    val youtubeOrigins = youtubeHosts.flatMap { host ->
-        listOf("https://$host", "http://$host")
-    }.toSet()
+    val youtubeOrigins = buildSet {
+        for (domain in youtubeDomains) {
+            for (scheme in listOf("https", "http")) {
+                add("$scheme://$domain")
+                add("$scheme://*.$domain")
+            }
+        }
+    }
 
     private val genericSlots = listOf(
         ".adsbygoogle", "ins.adsbygoogle", "[id^=\"google_ads_\"]",
@@ -229,7 +231,7 @@ object Shield {
         """.trimIndent()
     }
 
-    fun isYouTubeHost(host: String?): Boolean = host != null && youtubeHosts.contains(host.lowercase())
+    fun isYouTubeHost(host: String?): Boolean = host != null && matchesDomainSet(host.lowercase(), youtubeDomains)
 
     private fun matchesDomainSet(host: String, set: Set<String>): Boolean {
         if (set.contains(host)) return true

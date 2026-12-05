@@ -32,9 +32,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.searchbrowser.android.WebMediaPermissions
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Bookmarks
-import com.searchbrowser.android.data.Choice
 import com.searchbrowser.android.data.DevicePage
 import com.searchbrowser.android.data.DeviceTabs
 import com.searchbrowser.android.data.Downloads
@@ -169,6 +169,7 @@ class Browser(val appContext: Context) {
 
     // Activity callbacks (set by MainActivity)
     var onRequestFileChooser: ((ValueCallback<Array<Uri>>, Intent) -> Unit)? = null
+    internal var mediaPermissions: WebMediaPermissions? = null
     var onRequestBiometricUnlock: (() -> Unit)? = null
     var onFullscreenChanged: ((Boolean) -> Unit)? = null
     var onShareUrl: ((String, String?) -> Unit)? = null
@@ -198,6 +199,8 @@ class Browser(val appContext: Context) {
     }
 
     fun attachActivity(activity: Activity) {
+        val previous = this.activity
+        if (previous != null && previous !== activity) detachActivity(previous)
         this.activity = activity
     }
 
@@ -206,11 +209,15 @@ class Browser(val appContext: Context) {
         if (this.activity !== activity) return
         this.activity = null
         onRequestFileChooser = null
+        mediaPermissions?.close()
+        mediaPermissions = null
         onRequestBiometricUnlock = null
         onFullscreenChanged = null
         onShareUrl = null
         onPrintTab = null
         exitFullscreen()
+        zapping = null
+        peekedVeil = null
         peek?.tab?.close()
         peek = null
         tabs.forEach { it.releaseWebView() }
@@ -656,7 +663,6 @@ class Browser(val appContext: Context) {
     }
 
     internal fun navigateTab(tab: Tab, url: String) {
-        val activity = activity ?: return
         tab.go(url, activity) { configureWebView(tab, it) }
     }
 
@@ -1559,21 +1565,18 @@ class Browser(val appContext: Context) {
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                val originUrl = request.origin?.toString()
-                val prefs = Sites.prefs(originUrl)
-                val resources = request.resources
-                val decisions = resources.map { res ->
-                    when (res) {
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> prefs.camera ?: Choice.ASK
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> prefs.microphone ?: Choice.ASK
-                        else -> Choice.ASK
-                    }
+                val owner = activity
+                val isCurrent = {
+                    owner != null && !owner.isFinishing && !owner.isDestroyed &&
+                        activity === owner && tab.webView === wv &&
+                        tab.id == activeId && !wv.isPeekMode && (!tab.isPrivate || !locked)
                 }
-                when {
-                    decisions.any { it == Choice.DENY } -> request.deny()
-                    decisions.all { it == Choice.ALLOW } -> request.grant(resources)
-                    else -> request.grant(resources)
-                }
+                val handler = mediaPermissions
+                if (handler == null || !isCurrent()) request.deny() else handler.request(request, isCurrent)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                mediaPermissions?.cancel(request)
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {

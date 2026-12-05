@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
 
 data class TabFailure(
     val url: String,
@@ -104,7 +105,7 @@ class Tab(
     private var savedBundle: Bundle? = null
     private var lastEdgeReadMs: Long = 0L
 
-    val isBlank: Boolean get() = address == null
+    val isBlank: Boolean get() = address == null && webView == null && savedBundle == null
 
     val label: String
         get() = when {
@@ -130,15 +131,17 @@ class Tab(
         return created
     }
 
-    fun go(url: String, activity: Activity, configure: (SearchWebView) -> Unit) {
-        pendingUrl = null
+    fun go(url: String, activity: Activity?, configure: (SearchWebView) -> Unit) {
+        pendingUrl = url
         savedBundle = null
         failure = null
         reading = false
         address = url
         title = ""
+        if (activity == null) return
         val wv = ensureWebView(activity, configure)
         wv.loadUrl(url)
+        pendingUrl = null
     }
 
     fun restore(url: String, title: String, bundleBytes: ByteArray? = null) {
@@ -152,20 +155,15 @@ class Tab(
     }
 
     fun wake(activity: Activity, configure: (SearchWebView) -> Unit) {
-        val url = pendingUrl ?: return
-        pendingUrl = null
+        val url = pendingUrl
+        val state = savedBundle
+        if (url == null && state == null) return
         waking = snapshot != null
         val wv = ensureWebView(activity, configure)
-        val b = savedBundle
+        pendingUrl = null
         savedBundle = null
-        if (b != null) {
-            val restored = wv.restoreState(b)
-            if (restored == null || wv.url.isNullOrBlank()) {
-                wv.loadUrl(url)
-            }
-        } else {
-            wv.loadUrl(url)
-        }
+        val restored = state?.let(wv::restoreState)
+        if (restored == null && url != null) wv.loadUrl(url)
     }
 
     fun saveStateBytes(): ByteArray? {
@@ -255,7 +253,7 @@ class Tab(
 
     fun releaseWebView() {
         val view = webView ?: return
-        pendingUrl = address
+        pendingUrl = address ?: view.url
         savedBundle = Bundle().takeIf { view.saveState(it) != null }
         webView = null
         view.teardown()
@@ -373,9 +371,19 @@ object Snapshots {
     fun write(bmp: Bitmap, key: String) {
         Store.ioScope.launch {
             runCatching {
-                val baos = ByteArrayOutputStream()
-                if (bmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)) {
-                    Store.writeAtomic(file(key), baos.toByteArray())
+                val preview = if (bmp.width > 720) {
+                    val height = (bmp.height * 720f / bmp.width).roundToInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bmp, 720, height, true)
+                } else {
+                    bmp
+                }
+                try {
+                    val bytes = ByteArrayOutputStream()
+                    if (preview.compress(Bitmap.CompressFormat.JPEG, 72, bytes)) {
+                        Store.writeAtomic(file(key), bytes.toByteArray())
+                    }
+                } finally {
+                    if (preview !== bmp) preview.recycle()
                 }
             }
         }
