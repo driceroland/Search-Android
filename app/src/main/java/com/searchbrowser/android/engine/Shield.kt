@@ -76,6 +76,10 @@ object Shield {
         "youtube-nocookie.com", "www.youtube-nocookie.com",
     )
 
+    val youtubeOrigins = youtubeHosts.flatMap { host ->
+        listOf("https://$host", "http://$host")
+    }.toSet()
+
     private val genericSlots = listOf(
         ".adsbygoogle", "ins.adsbygoogle", "[id^=\"google_ads_\"]",
         "[id^=\"div-gpt-ad\"]", "[id^=\"taboola-\"]", "#taboola-below-article",
@@ -157,12 +161,8 @@ object Shield {
         }
 
         // Third-party unwanted ad & tracker networks
-        val isThirdParty = page == null || registrableSite(host) != registrableSite(page)
-        if (isThirdParty && matchesDomainSet(host, unwantedHosts)) {
-            return true
-        }
-
-        return false
+        if (!matchesDomainSet(host, unwantedHosts)) return false
+        return page == null || registrableSite(host) != registrableSite(page)
     }
 
     fun blockedResponse(): WebResourceResponse = emptyResponse
@@ -201,11 +201,11 @@ object Shield {
     /**
      * Document-start JS that applies Shield cosmetic CSS via adoptedStyleSheets / <style>.
      */
-    fun cosmeticScript(): String {
+    val cosmeticScript: String by lazy {
         val genericJson = org.json.JSONObject.quote(genericSlots.joinToString(", ") + " { display: none !important; }")
         val redditJson = org.json.JSONObject.quote(redditSelectors.joinToString(", ") + " { display: none !important; }")
         val googleJson = org.json.JSONObject.quote(googleAdSelectors.joinToString(", ") + " { display: none !important; }")
-        return """
+        """
         (function() {
           var h = location.hostname.toLowerCase();
           var css = $genericJson;

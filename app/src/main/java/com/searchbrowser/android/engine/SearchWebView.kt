@@ -1,7 +1,7 @@
 package com.searchbrowser.android.engine
 
 import android.annotation.SuppressLint
-import android.content.Context
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -19,6 +20,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.searchbrowser.android.data.Prefs
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 sealed class ScrollEvent {
     data class By(val dyPx: Float) : ScrollEvent()
@@ -32,6 +34,11 @@ data class SwipeProgress(
     val fraction: Float = 0f,
 )
 
+internal data class DocumentStartScript(
+    val source: String,
+    val origins: Set<String> = setOf("*"),
+)
+
 /**
  * Custom hardware-accelerated Android System WebView subclass tuned for Search:
  * - Zero-jank scroll delta reporting for Pill fold + custom pull-to-refresh
@@ -42,9 +49,9 @@ data class SwipeProgress(
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 class SearchWebView(
-    context: Context,
+    activity: Activity,
     val isPrivate: Boolean,
-) : WebView(context) {
+) : WebView(activity) {
 
     var onScrollEvent: ((ScrollEvent) -> Unit)? = null
     var onPullProgress: ((Float) -> Unit)? = null
@@ -55,15 +62,17 @@ class SearchWebView(
     var isZapActive: () -> Boolean = { false }
     var isPeekMode: Boolean = false
     var onPeekTap: (() -> Unit)? = null
+    internal var onBeforeLoad: ((String) -> Unit)? = null
 
     private val defaultUserAgent: String
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val density = context.resources.displayMetrics.density
+    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
+    private val density = activity.resources.displayMetrics.density
     private val pullReachPx = 80f * density
     private val swipeReachPx = 110f * density
     private val edgeDeadzonePx = 28f * density
 
     private val docStartHandlers = mutableListOf<ScriptHandler>()
+    private var documentStartScripts = emptyList<DocumentStartScript>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Touch tracking
@@ -138,27 +147,38 @@ class SearchWebView(
      * Installs document-start scripts using WebViewCompat.addDocumentStartJavaScript
      * (runs before page scripts & first frame, matching WKUserScript(.atDocumentStart)).
      */
-    fun setDocumentStartScripts(scripts: List<String>) {
+    internal fun setDocumentStartScripts(scripts: List<DocumentStartScript>) {
+        if (scripts == documentStartScripts ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) return
+
         docStartHandlers.forEach { runCatching { it.remove() } }
         docStartHandlers.clear()
-
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        val origins = setOf("*")
-        for (js in scripts) {
-            if (js.isBlank()) continue
+        for (script in scripts) {
             runCatching {
-                val handler = WebViewCompat.addDocumentStartJavaScript(this, js, origins)
+                WebViewCompat.addDocumentStartJavaScript(this, script.source, script.origins)
+            }.onSuccess { handler ->
                 docStartHandlers.add(handler)
             }
         }
+        documentStartScripts = if (docStartHandlers.size == scripts.size) scripts else emptyList()
+    }
+
+    override fun loadUrl(url: String) {
+        onBeforeLoad?.invoke(url)
+        super.loadUrl(url)
     }
 
     fun captureSnapshot(fillColor: Int): Bitmap? {
         if (width <= 0 || height <= 0) return null
         return runCatching {
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+            val snapshotWidth = width.coerceAtMost(720)
+            val scale = snapshotWidth.toFloat() / width
+            val snapshotHeight = (height * scale).roundToInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(snapshotWidth, snapshotHeight, Bitmap.Config.RGB_565)
             val canvas = Canvas(bmp)
             canvas.drawColor(fillColor)
+            canvas.scale(scale, scale)
             canvas.translate(-scrollX.toFloat(), -scrollY.toFloat())
             draw(canvas)
             bmp
@@ -341,6 +361,7 @@ class SearchWebView(
         cancelPeekLongPress()
         docStartHandlers.forEach { runCatching { it.remove() } }
         docStartHandlers.clear()
+        onBeforeLoad = null
         onScrollEvent = null
         onPullProgress = null
         onPullRefresh = null
@@ -348,10 +369,9 @@ class SearchWebView(
         onSwipeProgress = null
         onSwipeNavigate = null
         stopLoading()
+        // pauseTimers() would also pause every surviving tab's WebView.
         onPause()
-        pauseTimers()
-        loadUrl("about:blank")
-        removeAllViews()
+        (parent as? ViewGroup)?.removeView(this)
         destroy()
     }
 

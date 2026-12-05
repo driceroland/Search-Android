@@ -60,9 +60,10 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        browser.attachActivity(this)
         wireActivityCallbacks()
         registerBackNavigation()
-        handleIntent(intent)
+        if (savedInstanceState == null) handleIntent(intent)
 
         setContent {
             LaunchedEffect(Prefs.look) {
@@ -205,6 +206,13 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         browser.rest()
         browser.lockPrivateIfNeeded()
+    }
+
+    override fun onDestroy() {
+        fileUploadCallback?.onReceiveValue(null)
+        fileUploadCallback = null
+        super.onDestroy()
+        browser.detachActivity(this)
     }
 
     override fun onUserLeaveHint() {
