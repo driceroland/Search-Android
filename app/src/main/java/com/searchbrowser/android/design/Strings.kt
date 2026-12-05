@@ -1,5 +1,8 @@
 package com.searchbrowser.android.design
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.util.Locale
 
 /**
@@ -7,6 +10,8 @@ import java.util.Locale
  * Falls back cleanly to English for all other locales with zero reflection or runtime cost.
  */
 object Strings {
+    internal var appLocale by mutableStateOf<Locale?>(null)
+
     private val french: Map<String, String> = hashMapOf(
         "%d %%" to "%d %%",
         "%d tabs" to "%d onglets",
@@ -38,6 +43,10 @@ object Strings {
         "By Office Commun. No telemetry, no analytics, no crash reports: the only things that leave your phone are the pages you ask for and their icons." to "Par Office Commun. Aucune télémétrie, aucune statistique, aucun rapport de plantage : ne quittent votre téléphone que les pages que vous demandez et leurs icônes.",
         "By Office Commun. No telemetry, no analytics." to "Par Office Commun. Aucune télémétrie, aucune statistique.",
         "Camera" to "Caméra",
+        "%s wants to use your %s." to "%s souhaite utiliser votre %s.",
+        "camera" to "caméra",
+        "camera and microphone" to "caméra et votre micro",
+        "microphone" to "micro",
         "Can't open this page" to "Impossible d'ouvrir cette page",
         "Cards" to "Cartes",
         "Change Wallpaper…" to "Changer de fond d’écran…",
@@ -263,10 +272,10 @@ object Strings {
         "top" to "en haut",
     )
 
-    fun isFrench(locale: Locale = Locale.getDefault()): Boolean =
+    fun isFrench(locale: Locale = appLocale ?: Locale.getDefault()): Boolean =
         locale.language.equals("fr", ignoreCase = true)
 
-    fun tr(english: String, vararg args: Any, locale: Locale = Locale.getDefault()): String {
+    fun tr(english: String, vararg args: Any, locale: Locale = appLocale ?: Locale.getDefault()): String {
         val template = if (isFrench(locale)) french[english] ?: english else english
         return if (args.isEmpty()) template else runCatching { String.format(locale, template, *args) }.getOrDefault(template)
     }

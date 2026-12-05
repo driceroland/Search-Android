@@ -94,6 +94,11 @@ class CoreLogicTest {
         // YouTube first-party ad endpoints & IMA SDK blocked
         assertTrue(Shield.shouldBlock("www.youtube.com", "/api/stats/ads", "", "www.youtube.com"))
         assertTrue(Shield.shouldBlock("m.youtube.com", "/youtubei/v1/player/ad_break", "", "m.youtube.com"))
+        assertTrue(Shield.shouldBlock("tv.youtube.com", "/api/stats/ads", "", "tv.youtube.com"))
+        assertTrue(Shield.isYouTubeHost("player.embed.youtube-nocookie.com"))
+        assertFalse(Shield.isYouTubeHost("youtube.com.example.org"))
+        assertTrue("https://*.youtube.com" in Shield.youtubeOrigins)
+        assertTrue("https://youtube.com" in Shield.youtubeOrigins)
         assertTrue(Shield.shouldBlock("www.youtube.com", "/api/stats/qoe", "docid=1&adformat=15", "www.youtube.com"))
         assertFalse(Shield.shouldBlock("www.youtube.com", "/api/stats/qoe", "docid=1", "www.youtube.com"))
         assertTrue(Shield.shouldBlock("imasdk.googleapis.com", "/js/sdkloader/ima3.js", "", "m.youtube.com"))
@@ -102,6 +107,18 @@ class CoreLogicTest {
         assertFalse(Shield.shouldBlock("static.doubleclick.net", "/instream/ad_status.js", "", "www.youtube.com"))
         // Still blocked on non-YouTube pages
         assertTrue(Shield.shouldBlock("static.doubleclick.net", "/instream/ad_status.js", "", "example.com"))
+    }
+
+    @Test
+    fun navigationWithoutActivityKeepsTheDestination() {
+        val tab = Tab()
+        val destination = "https://example.com/path?value=1"
+
+        tab.go(destination, activity = null) { error("A detached tab must not create a WebView") }
+
+        assertEquals(destination, tab.address)
+        assertNull(tab.webView)
+        assertFalse(tab.isBlank)
     }
 
     @Test

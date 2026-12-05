@@ -174,7 +174,7 @@ fun PageView(
                 onRetry = {
                     Feel.tick()
                     tab.failure = null
-                    tab.go(failure.url, browser.appContext) { browser.configureWebView(tab, it) }
+                    browser.navigateTab(tab, failure.url)
                 },
             )
         }

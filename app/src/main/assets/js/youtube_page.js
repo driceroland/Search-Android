@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  if (["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"].indexOf(location.hostname) < 0) return;
+  if (!/(^|\.)youtube(?:-nocookie)?\.com$/i.test(location.hostname)) return;
   // Taken now, before the page runs: what the page puts in their
   // place later is never what this calls.
   var apply = Reflect.apply, owns = Object.prototype.hasOwnProperty,

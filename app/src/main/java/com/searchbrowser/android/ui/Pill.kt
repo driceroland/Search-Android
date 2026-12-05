@@ -734,7 +734,7 @@ fun HeldMenu(
                 HeldTile(
                     icon = Icons.Rounded.PushPin,
                     title = tr(if (tab.pin != null) "Unpin" else "Pin"),
-                    enabled = !tab.isBlank,
+                    enabled = !tab.isBlank && !tab.isPrivate,
                     onClick = { Feel.tick(); browser.pin(tab); onDismiss() },
                     modifier = Modifier.weight(1f),
                 )

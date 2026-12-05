@@ -1,5 +1,6 @@
 package com.searchbrowser.android.browser
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -31,9 +32,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.searchbrowser.android.WebMediaPermissions
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Bookmarks
-import com.searchbrowser.android.data.Choice
 import com.searchbrowser.android.data.DevicePage
 import com.searchbrowser.android.data.DeviceTabs
 import com.searchbrowser.android.data.Downloads
@@ -54,6 +55,7 @@ import com.searchbrowser.android.data.Zap
 import com.searchbrowser.android.data.Zapping
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.tr
+import com.searchbrowser.android.engine.DocumentStartScript
 import com.searchbrowser.android.engine.Dusk
 import com.searchbrowser.android.engine.Reader
 import com.searchbrowser.android.engine.SearchWebView
@@ -167,10 +169,12 @@ class Browser(val appContext: Context) {
 
     // Activity callbacks (set by MainActivity)
     var onRequestFileChooser: ((ValueCallback<Array<Uri>>, Intent) -> Unit)? = null
+    internal var mediaPermissions: WebMediaPermissions? = null
     var onRequestBiometricUnlock: (() -> Unit)? = null
     var onFullscreenChanged: ((Boolean) -> Unit)? = null
     var onShareUrl: ((String, String?) -> Unit)? = null
     var onPrintTab: ((Tab) -> Unit)? = null
+    private var activity: Activity? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var saveJob: Job? = null
@@ -194,6 +198,31 @@ class Browser(val appContext: Context) {
         restoreSession()
     }
 
+    fun attachActivity(activity: Activity) {
+        val previous = this.activity
+        if (previous != null && previous !== activity) detachActivity(previous)
+        this.activity = activity
+    }
+
+    // The browser model outlives MainActivity, while its WebViews are owned by that Activity.
+    fun detachActivity(activity: Activity) {
+        if (this.activity !== activity) return
+        this.activity = null
+        onRequestFileChooser = null
+        mediaPermissions?.close()
+        mediaPermissions = null
+        onRequestBiometricUnlock = null
+        onFullscreenChanged = null
+        onShareUrl = null
+        onPrintTab = null
+        exitFullscreen()
+        zapping = null
+        peekedVeil = null
+        peek?.tab?.close()
+        peek = null
+        tabs.forEach { it.releaseWebView() }
+    }
+
     private fun restoreSession() {
         val saved = readSession()
         closed.clear()
@@ -209,7 +238,8 @@ class Browser(val appContext: Context) {
 
         val limitMs = Prefs.autoClose.intervalMs
         val now = System.currentTimeMillis()
-        for (entry in saved.tabs) {
+        var restoredActiveIndex = 0
+        for ((savedIndex, entry) in saved.tabs.withIndex()) {
             if (limitMs != null && entry.pin == null && entry.seenMs != null && now - entry.seenMs > limitMs) {
                 entry.key?.let { Snapshots.remove(it) }
                 continue
@@ -225,6 +255,7 @@ class Browser(val appContext: Context) {
             tab.icon = Favicons.cached(entry.url)
             if (tab.icon == null) Favicons.prefetch(entry.url)
             tabs.add(tab)
+            if (savedIndex < saved.active) restoredActiveIndex++
         }
 
         if (tabs.isEmpty() || saved.active < 0) {
@@ -233,9 +264,8 @@ class Browser(val appContext: Context) {
             activeId = fresh.id
             editing = Prefs.welcomed
         } else {
-            val idx = saved.active.coerceIn(0, tabs.lastIndex)
+            val idx = restoredActiveIndex.coerceAtMost(tabs.lastIndex)
             activeId = tabs[idx].id
-            tabs[idx].wake(appContext) { configureWebView(tabs[idx], it) }
         }
         Snapshots.prune(tabs.map { it.key }.toSet())
     }
@@ -287,14 +317,14 @@ class Browser(val appContext: Context) {
 
         val here = active
         if (here != null && here.isBlank && !here.isPrivate) {
-            here.go(url, appContext) { configureWebView(here, it) }
+            navigateTab(here, url)
         } else {
             active?.capture(Dusk.frameIsDark)
             val tab = Tab()
             tabs.add(tab)
             activeId = tab.id
             privateView = false
-            tab.go(url, appContext) { configureWebView(tab, it) }
+            navigateTab(tab, url)
         }
         chrome.unfold()
         remember()
@@ -304,7 +334,7 @@ class Browser(val appContext: Context) {
         val fromTabs = showingTabs
         showingTabs = false
         if (tab.id == activeId) {
-            tab.wake(appContext) { configureWebView(tab, it) }
+            wakeTab(tab)
             return
         }
         if (!fromTabs) active?.capture(Dusk.frameIsDark)
@@ -315,7 +345,7 @@ class Browser(val appContext: Context) {
         privateView = tab.isPrivate
         editing = false
         chrome.unfold()
-        tab.wake(appContext) { configureWebView(tab, it) }
+        wakeTab(tab)
         remember()
     }
 
@@ -334,7 +364,7 @@ class Browser(val appContext: Context) {
         if (index < 0) return
 
         // Pinned tab resets back to its home URL instead of disappearing.
-        if (tab.pin != null) {
+        if (tab.pin != null && !tab.isPrivate) {
             val home = tab.pinHome ?: tab.address
             val letter = tab.pin
             val pinId = tab.pinId
@@ -346,7 +376,7 @@ class Browser(val appContext: Context) {
             fresh.pinHome = home
             fresh.pinName = pinName
             tabs[index] = fresh
-            if (home != null) fresh.go(home, appContext) { configureWebView(fresh, it) }
+            if (home != null) navigateTab(fresh, home)
             if (activeId == tab.id) activeId = fresh.id
             remember()
             return
@@ -372,7 +402,7 @@ class Browser(val appContext: Context) {
         if (activeId == tab.id) {
             val next = tabs[index.coerceAtMost(tabs.lastIndex)]
             activeId = next.id
-            next.wake(appContext) { configureWebView(next, it) }
+            wakeTab(next)
         }
         remember()
     }
@@ -396,13 +426,13 @@ class Browser(val appContext: Context) {
         writeClosed(closed.toList())
         val here = active
         if (here != null && here.isBlank && !here.isPrivate) {
-            here.go(target.url, appContext) { configureWebView(here, it) }
+            navigateTab(here, target.url)
         } else {
             active?.capture(Dusk.frameIsDark)
             val tab = Tab()
             val insertAt = (activeIndex?.plus(1) ?: tabs.size).coerceAtMost(tabs.size)
             tabs.add(insertAt, tab)
-            tab.go(target.url, appContext) { configureWebView(tab, it) }
+            navigateTab(tab, target.url)
             activeId = tab.id
         }
         editing = false
@@ -497,6 +527,7 @@ class Browser(val appContext: Context) {
     }
 
     fun pin(tab: Tab) {
+        if (tab.isPrivate) return
         if (tab.pin != null) {
             tab.pin = null
             tab.pinId = null
@@ -527,7 +558,7 @@ class Browser(val appContext: Context) {
         val tab = Tab(isPrivate = private)
         val insertAt = (activeIndex?.plus(1) ?: tabs.size).coerceAtMost(tabs.size)
         tabs.add(insertAt, tab)
-        tab.go(url, appContext) { configureWebView(tab, it) }
+        navigateTab(tab, url)
         if (behind) {
             Feel.tick()
             say("Opened behind")
@@ -559,7 +590,7 @@ class Browser(val appContext: Context) {
         site = null
         val cur = active?.address
         val initial = if (cur != null) {
-            Engine.wordsIn(cur, Prefs.customEngine) ?: Address.pretty(cur)
+            Engine.wordsIn(cur, Prefs.customEngine) ?: cur
         } else ""
         updateTyped(initial)
         holding = false
@@ -631,8 +662,13 @@ class Browser(val appContext: Context) {
         remember()
     }
 
-    private fun navigateTab(tab: Tab, url: String) {
-        tab.go(url, appContext) { wv -> configureWebView(tab, wv) }
+    internal fun navigateTab(tab: Tab, url: String) {
+        tab.go(url, activity) { configureWebView(tab, it) }
+    }
+
+    private fun wakeTab(tab: Tab) {
+        val activity = activity ?: return
+        tab.wake(activity) { configureWebView(tab, it) }
     }
 
     /** Never overwrite a pinned tab's address when typing a new search/URL from it. */
@@ -1117,11 +1153,12 @@ class Browser(val appContext: Context) {
 
     fun startPeek(url: String, opener: Tab?) {
         if (peek != null || zapping != null) return
+        val activity = activity ?: return
         val tab = Tab(isPrivate = opener?.isPrivate ?: false)
-        val wv = tab.ensureWebView(appContext) { configureWebView(tab, it, forPeek = true) }
+        val wv = tab.ensureWebView(activity) { configureWebView(tab, it, forPeek = true) }
         wv.isPeekMode = true
         wv.onPeekTap = { keepPeek(behind = false) }
-        tab.go(url, appContext) { configureWebView(tab, it, forPeek = true) }
+        tab.go(url, activity) { configureWebView(tab, it, forPeek = true) }
         clearSelection(opener)
         Feel.nudge()
         peek = PeekState(tab = tab, url = url)
@@ -1212,6 +1249,7 @@ class Browser(val appContext: Context) {
 
     val pinDefs: List<PinDef>
         get() = tabs.mapNotNull { tab ->
+            if (tab.isPrivate) return@mapNotNull null
             val letter = tab.pin ?: return@mapNotNull null
             if (tab.pinId == null) tab.pinId = UUID.randomUUID().toString()
             val home = tab.pinHome ?: tab.address ?: return@mapNotNull null
@@ -1287,28 +1325,25 @@ class Browser(val appContext: Context) {
 
     fun ensureActiveReady() {
         val tab = active ?: return
-        if (!tab.isBlank && tab.pendingUrl != null) {
-            tab.wake(appContext) { configureWebView(tab, it) }
-        }
+        wakeTab(tab)
     }
 
     internal fun armScripts(tab: Tab, url: String?) {
         val wv = tab.webView ?: return
         val host = Address.hostOrNull(url)
-        val scripts = mutableListOf<String>()
-        scripts.add(LINK_CALLOUT_SCRIPT)
+        val scripts = mutableListOf(DocumentStartScript(LINK_CALLOUT_SCRIPT))
 
         if (Shield.isActiveFor(host)) {
-            scripts.add(Shield.cosmeticScript())
-            scripts.add(YouTubeAds.pageScript(appContext))
-            scripts.add(YouTubeAds.skipperScript(appContext))
+            scripts.add(DocumentStartScript(Shield.cosmeticScript))
+            scripts.add(DocumentStartScript(YouTubeAds.pageScript(appContext), Shield.youtubeOrigins))
+            scripts.add(DocumentStartScript(YouTubeAds.skipperScript(appContext), Shield.youtubeOrigins))
         }
         val duskHost = Dusk.host(url)
-        Dusk.script(appContext, duskHost)?.let { scripts.add(it) }
+        Dusk.script(appContext, duskHost)?.let { scripts.add(DocumentStartScript(it)) }
 
         val css = hidingCss(tab)
         if (css.isNotEmpty()) {
-            scripts.add(Zap.sheetScript("search-hidden", css))
+            scripts.add(DocumentStartScript(Zap.sheetScript("search-hidden", css)))
         }
 
         wv.setDocumentStartScripts(scripts)
@@ -1337,7 +1372,9 @@ class Browser(val appContext: Context) {
         }
     }
 
-    internal fun configureWebView(tab: Tab, wv: SearchWebView, forPeek: Boolean = false) {
+    private fun configureWebView(tab: Tab, wv: SearchWebView, forPeek: Boolean = false) {
+        wv.onBeforeLoad = { url -> armScripts(tab, url) }
+        armScripts(tab, tab.address)
         wv.isZapActive = { zapping?.tabId == tab.id }
 
         wv.addJavascriptInterface(object {
@@ -1501,6 +1538,7 @@ class Browser(val appContext: Context) {
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val activity = activity ?: return false
                 val hitUrl = view.hitTestResult.extra
                 val openerHost = Address.hostOrNull(view.url)
                 if (Shield.isActiveFor(openerHost) && !isDialog && isPopUnder(hitUrl, view.url, isUserGesture)) {
@@ -1511,7 +1549,7 @@ class Browser(val appContext: Context) {
                 }
                 active?.capture(Dusk.frameIsDark)
                 val child = Tab(isPrivate = tab.isPrivate)
-                val childWv = child.ensureWebView(appContext) { configureWebView(child, it) }
+                val childWv = child.ensureWebView(activity) { configureWebView(child, it) }
                 val insertAt = (tabs.indexOfFirst { it.id == tab.id }.takeIf { it >= 0 }?.plus(1) ?: tabs.size)
                     .coerceAtMost(tabs.size)
                 tabs.add(insertAt, child)
@@ -1527,21 +1565,18 @@ class Browser(val appContext: Context) {
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                val originUrl = request.origin?.toString()
-                val prefs = Sites.prefs(originUrl)
-                val resources = request.resources
-                val decisions = resources.map { res ->
-                    when (res) {
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> prefs.camera ?: Choice.ASK
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> prefs.microphone ?: Choice.ASK
-                        else -> Choice.ASK
-                    }
+                val owner = activity
+                val isCurrent = {
+                    owner != null && !owner.isFinishing && !owner.isDestroyed &&
+                        activity === owner && tab.webView === wv &&
+                        tab.id == activeId && !wv.isPeekMode && (!tab.isPrivate || !locked)
                 }
-                when {
-                    decisions.any { it == Choice.DENY } -> request.deny()
-                    decisions.all { it == Choice.ALLOW } -> request.grant(resources)
-                    else -> request.grant(resources)
-                }
+                val handler = mediaPermissions
+                if (handler == null || !isCurrent()) request.deny() else handler.request(request, isCurrent)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                mediaPermissions?.cancel(request)
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
