@@ -249,6 +249,7 @@ class Browser(val appContext: Context) {
     fun rest() {
         active?.capture(Dusk.frameIsDark)
         remember(now = true)
+        history.flush()
     }
 
     // MARK: - Tabs
@@ -370,11 +371,24 @@ class Browser(val appContext: Context) {
         }
 
         if (activeId == tab.id) {
-            val next = tabs[index.coerceAtMost(tabs.lastIndex)]
+            val next = neighbourAfterClosing(index, tab.isPrivate)
             activeId = next.id
+            if (!showingTabs || tabs.none { it.isPrivate == privateView }) privateView = next.isPrivate
             next.wake(appContext) { configureWebView(next, it) }
         }
         remember()
+    }
+
+    /** The tab that takes over from a closed one at [index]: the nearest in the same mode, else the nearest. */
+    private fun neighbourAfterClosing(index: Int, private: Boolean): Tab {
+        val start = index.coerceAtMost(tabs.lastIndex)
+        for (distance in 0..tabs.size) {
+            val after = start + distance
+            if (after <= tabs.lastIndex && tabs[after].isPrivate == private) return tabs[after]
+            val before = index - 1 - distance
+            if (before >= 0 && tabs[before].isPrivate == private) return tabs[before]
+        }
+        return tabs[start]
     }
 
     private fun bury(tab: Tab) {
@@ -392,7 +406,9 @@ class Browser(val appContext: Context) {
             say("Nothing to reopen")
             return
         }
-        closed.removeAll { it.url == target.url && it.title == target.title }
+        // Reopen one entry; other closings of the same page stay reopenable.
+        val at = closed.indexOfFirst { it === target }.takeIf { it >= 0 } ?: closed.indexOf(target)
+        if (at >= 0) closed.removeAt(at)
         writeClosed(closed.toList())
         val here = active
         if (here != null && here.isBlank && !here.isPrivate) {
@@ -491,7 +507,8 @@ class Browser(val appContext: Context) {
         if (from < 0 || to < 0) return
         if ((tab.pin == null) != (before.pin == null)) return
         val moved = tabs.removeAt(from)
-        val insertAt = if (to > from) to else to
+        // After removal, `before` shifts left by one when it sat after `tab`.
+        val insertAt = if (to > from) to - 1 else to
         tabs.add(insertAt.coerceIn(0, tabs.size), moved)
         remember()
     }
@@ -680,9 +697,11 @@ class Browser(val appContext: Context) {
         val open = openTabSuggestions(words)
         val taken = open.map { it.key }.toMutableSet()
         val marked = bookmarkSuggestions(words).filter { taken.add(it.key) }
-        val places = history.suggestions(typed, limit = 4).filter { taken.add(it.key) }
+        // Private tabs don't draw on browsing history, as nothing they do is written to it.
+        val private = active?.isPrivate == true
+        val places = if (private) emptyList() else history.suggestions(typed, limit = 4).filter { taken.add(it.key) }
         offers = (open + marked + places).take(4)
-        ending = history.completion(typed, places)
+        ending = if (private) null else history.completion(typed, places)
         fetchEngineSuggestions(words)
     }
 
@@ -776,7 +795,7 @@ class Browser(val appContext: Context) {
         val host = Address.hostOrNull(url) ?: return
         val pause = !Shield.isPaused(host)
         Shield.pause(host, pause)
-        say(if (pause) "Ads allowed on ${Address.host(url)}" else "Ads blocked on ${Address.host(url)}")
+        say(tr(if (pause) "Ads allowed on %s" else "Ads blocked on %s", Address.host(url)))
         armScripts(tab, url)
         tab.reload()
     }
@@ -1016,7 +1035,10 @@ class Browser(val appContext: Context) {
     fun restoreAllVeils(tab: Tab) {
         peekedVeil = null
         passingVeils.remove(tab.id)
-        Sites.change(tab.address) { it.withVeils(emptyList()) }
+        // A private tab only edits a site record that already exists; it never starts one.
+        if (!tab.isPrivate || Sites.prefs(tab.address).allVeils.isNotEmpty()) {
+            Sites.change(tab.address) { it.withVeils(emptyList()) }
+        }
         unpeekVeil(tab)
         armScripts(tab, tab.address)
         Feel.tick()
@@ -1025,8 +1047,10 @@ class Browser(val appContext: Context) {
     private fun forgetVeil(selector: String, tab: Tab) {
         if (peekedVeil == selector) peekedVeil = null
         passingVeils[tab.id]?.removeAll { it.selector == selector }
-        Sites.change(tab.address) { prefs ->
-            prefs.withVeils(prefs.allVeils.filterNot { it.selector == selector })
+        if (!tab.isPrivate || Sites.prefs(tab.address).allVeils.any { it.selector == selector }) {
+            Sites.change(tab.address) { prefs ->
+                prefs.withVeils(prefs.allVeils.filterNot { it.selector == selector })
+            }
         }
         unpeekVeil(tab)
         armScripts(tab, tab.address)
@@ -1163,6 +1187,8 @@ class Browser(val appContext: Context) {
     fun lockPrivateIfNeeded() {
         if (Prefs.lockPrivate && tabs.any { it.isPrivate }) {
             locked = true
+            // Previews would show locked pages; they're retaken once the tabs are seen again.
+            tabs.filter { it.isPrivate }.forEach { it.snapshot = null }
         }
     }
 
@@ -1268,7 +1294,7 @@ class Browser(val appContext: Context) {
                 it.pinName = null
             }
         }
-        val loose = tabs.filter { it.pin == null && !kept.contains(it) }
+        val loose = tabs.filter { tab -> tab.pin == null && kept.none { it === tab } && existingPinned.none { it === tab } }
         tabs.clear()
         tabs.addAll(kept)
         if (!dropping) tabs.addAll(existingPinned)
@@ -1366,7 +1392,7 @@ class Browser(val appContext: Context) {
         }
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            Downloads.start(appContext, url, userAgent, contentDisposition, mimetype) { err ->
+            Downloads.start(appContext, url, userAgent, contentDisposition, mimetype, isPrivate = tab.isPrivate) { err ->
                 say(err)
             }
             if (!tab.hasCommittedPage && !tab.canGoBack && tab.pin == null) {
@@ -1391,14 +1417,12 @@ class Browser(val appContext: Context) {
                     return true // links inside Peek don't navigate away; tap promotes to full tab
                 }
                 if (scheme !in setOf("http", "https", "about", "data", "blob", "file")) {
-                    // External app links (mailto:, tel:, intent://, etc.)
-                    runCatching {
-                        val intent = if (scheme == "intent") {
-                            Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                        } else {
-                            Intent(Intent.ACTION_VIEW, uri)
-                        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                        appContext.startActivity(intent)
+                    // External app links (mailto:, tel:, intent://, etc.) only open from a user gesture.
+                    if (!request.hasGesture()) return true
+                    val intent = ExternalLinks.intentFor(uri) ?: return true
+                    val opened = runCatching { appContext.startActivity(intent) }.isSuccess
+                    if (!opened) {
+                        ExternalLinks.fallbackUrl(intent)?.let { fallback -> view.loadUrl(fallback) }
                     }
                     return true
                 }
@@ -1601,12 +1625,12 @@ class Browser(val appContext: Context) {
     }
 
     private fun friendlyError(code: Int, fallback: String?): String = when (code) {
-        WebViewClient.ERROR_HOST_LOOKUP -> "This site can't be found. Check the address."
-        WebViewClient.ERROR_TIMEOUT -> "The site took too long to answer."
-        WebViewClient.ERROR_CONNECT -> "The site isn't answering."
-        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "The site's secure connection can't be trusted."
-        WebViewClient.ERROR_IO -> "You're offline."
-        else -> fallback?.takeIf { it.isNotBlank() } ?: "Could not load this page."
+        WebViewClient.ERROR_HOST_LOOKUP -> tr("This site can't be found. Check the address.")
+        WebViewClient.ERROR_TIMEOUT -> tr("The site took too long to answer.")
+        WebViewClient.ERROR_CONNECT -> tr("The site isn't answering.")
+        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> tr("The site's secure connection can't be trusted.")
+        WebViewClient.ERROR_IO -> tr("You're offline.")
+        else -> fallback?.takeIf { it.isNotBlank() } ?: tr("Could not load this page.")
     }
 
     // MARK: - Session Persistence
