@@ -1479,11 +1479,7 @@ class Browser(val appContext: Context) {
                 if (scheme !in setOf("http", "https", "about", "data", "blob", "file")) {
                     // External app links (mailto:, tel:, intent://, etc.) only open from a user gesture.
                     if (!request.hasGesture()) return true
-                    val intent = ExternalLinks.intentFor(uri) ?: return true
-                    val opened = runCatching { appContext.startActivity(intent) }.isSuccess
-                    if (!opened) {
-                        ExternalLinks.fallbackUrl(intent)?.let { fallback -> view.loadUrl(fallback) }
-                    }
+                    ExternalLinks.open(appContext, uri, view::loadUrl)
                     return true
                 }
                 if (request.isForMainFrame) {

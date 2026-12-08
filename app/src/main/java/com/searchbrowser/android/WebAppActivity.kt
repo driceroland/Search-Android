@@ -329,7 +329,7 @@ class WebAppActivity : AppCompatActivity() {
                 }
                 Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(
-                        text = url?.let { Address.host(it) } ?: "",
+                        text = url?.let { Address.site(it) } ?: "",
                         color = colors.ink,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -437,10 +437,7 @@ class WebAppActivity : AppCompatActivity() {
                 if (scheme in setOf("http", "https", "about", "data", "blob")) return false
                 // Other apps' links (mailto:, tel:, intent://) only open from a tap, as in the browser.
                 if (!request.hasGesture()) return true
-                val target = ExternalLinks.intentFor(uri) ?: return true
-                if (runCatching { startActivity(target) }.isFailure) {
-                    ExternalLinks.fallbackUrl(target)?.let(view::loadUrl)
-                }
+                ExternalLinks.open(this@WebAppActivity, uri, view::loadUrl)
                 return true
             }
 

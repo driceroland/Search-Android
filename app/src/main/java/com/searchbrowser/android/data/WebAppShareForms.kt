@@ -66,14 +66,12 @@ object WebAppShareForms {
     fun split(target: WebAppShareTarget, subject: String?, sharedText: String?): SharedFields {
         val text = sharedText?.trim()?.takeIf { it.isNotEmpty() }
         val title = subject?.trim()?.takeIf { it.isNotEmpty() }
-        // The link found in the text, without sentence punctuation that follows it.
-        val found = text?.let { LINK.find(it)?.value }
-        val link = found?.trimEnd('.', ',', ')', ']', '"', '\'')
+        val match = text?.let(::findLink)
         var outText = text
         var outUrl: String? = null
-        if (target.url != null && link != null) {
-            outUrl = link
-            outText = text.replace(found, "").replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }
+        if (target.url != null && match != null) {
+            outUrl = match.value
+            outText = withoutLink(text, match.range)
         }
         if (target.text == null && outText != null) {
             // No text field: the rest of the text only fits the title.
@@ -108,6 +106,44 @@ object WebAppShareForms {
     }
 
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+
+    /** The first web link in [text], without the sentence punctuation that follows it. */
+    fun linkIn(text: String): String? = findLink(text)?.value
+
+    private class Found(val value: String, val range: IntRange)
+
+    private fun findLink(text: String): Found? {
+        val raw = LINK.find(text) ?: return null
+        var link = raw.value
+        while (link.isNotEmpty()) {
+            val last = link.last()
+            link = when {
+                last in TRAILING -> link.dropLast(1)
+                // A closing bracket belongs to the link only when the link opened it, as in Wikipedia's /Foo_(bar).
+                last == ')' && link.count { it == '(' } < link.count { it == ')' } -> link.dropLast(1)
+                last == ']' && link.count { it == '[' } < link.count { it == ']' } -> link.dropLast(1)
+                else -> break
+            }
+        }
+        if (!link.contains("://") || link.substringAfter("://").isEmpty()) return null
+        return Found(link, raw.range.first until raw.range.first + link.length)
+    }
+
+    /** [text] with the link at [range] taken out, tidied so no empty brackets or stray spaces are left. */
+    private fun withoutLink(text: String, range: IntRange): String? {
+        var out = text.removeRange(range)
+            .replace(Regex("\\(\\s*\\)|\\[\\s*]|<\\s*>"), "")
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex(" ([.,;:!?])"), "$1")
+            .trim()
+        // When the link ended the text, the full stop after it ended the link's sentence, not the rest.
+        if (text.substring(range.last + 1).all { it.isWhitespace() || it in TRAILING || it in ")]>" }) {
+            out = out.trimEnd(*TRAILING.toCharArray()).trim()
+        }
+        return out.takeIf { it.any(Char::isLetterOrDigit) }
+    }
+
+    private const val TRAILING = ".,;:!?'\"*"
 
     private val LINK = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE)
 

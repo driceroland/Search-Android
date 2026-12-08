@@ -1,5 +1,6 @@
 package com.searchbrowser.android.browser
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 
@@ -27,6 +28,26 @@ internal object ExternalLinks {
         sanitize(intent)
         intent.selector?.let(::sanitize)
         return intent
+    }
+
+    /**
+     * Opens the app a tapped link names. When no app takes it, the page's own fallback address, if it
+     * gave one, goes to [loadFallback].
+     */
+    fun open(context: Context, uri: Uri, loadFallback: (String) -> Unit) {
+        val intent = intentFor(uri) ?: return
+        val opened = hasTarget(intent) && runCatching { context.startActivity(intent) }.isSuccess
+        if (!opened) fallbackUrl(intent)?.let(loadFallback)
+    }
+
+    /**
+     * Whether the link says what to open. An intent:// link with only a component (which is
+     * removed) is a bare "view" with nothing to view, and Android would offer every app that takes
+     * one instead of failing.
+     */
+    private fun hasTarget(intent: Intent): Boolean {
+        val target = intent.selector ?: intent
+        return target.data != null || (target.action != null && target.action != Intent.ACTION_VIEW)
     }
 
     /** The http(s) page an intent:// link names for when no app can open it. */

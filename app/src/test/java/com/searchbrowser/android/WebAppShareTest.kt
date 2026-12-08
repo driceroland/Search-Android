@@ -83,6 +83,30 @@ class WebAppShareTest {
     }
 
     @Test
+    fun linksLeaveTheirPunctuationBehind() {
+        assertEquals("http://localhost:8080/plain.html", WebAppShareForms.linkIn("see (http://localhost:8080/plain.html)."))
+        assertEquals("https://en.wikipedia.org/wiki/Foo_(bar)", WebAppShareForms.linkIn("Read https://en.wikipedia.org/wiki/Foo_(bar), ok"))
+        assertEquals("https://x.test/a?b=1", WebAppShareForms.linkIn("\"https://x.test/a?b=1\"!"))
+        assertEquals("https://x.test/a", WebAppShareForms.linkIn("[https://x.test/a]"))
+        assertEquals("HTTPS://X.test/", WebAppShareForms.linkIn("go HTTPS://X.test/;"))
+        assertNull(WebAppShareForms.linkIn("no link here, http:// alone"))
+        assertNull(WebAppShareForms.linkIn("plain words"))
+    }
+
+    @Test
+    fun textAroundALinkStaysReadable() {
+        val all = target("""{ "action": "/app/s", "params": { "title": "t", "text": "x", "url": "u" } }""")!!
+        fun rest(text: String) = WebAppShareForms.split(all, null, text).text
+        assertEquals("Read this", rest("Read this (https://x.test/a)."))
+        assertEquals("see, then reply.", rest("see https://x.test/a/b, then reply."))
+        assertEquals("Check this out", rest("Check this out: https://x.test/"))
+        assertEquals("Look at [this] page!", rest("Look at [this] https://x.test/ page!"))
+        assertNull(rest("https://x.test/a"))
+        assertNull(rest("(https://x.test/a)."))
+        assertEquals("https://x.test/a/b", WebAppShareForms.split(all, null, "see https://x.test/a/b, then reply.").url)
+    }
+
+    @Test
     fun everyFileTypeMeansEveryFileFamily() {
         val t = WebAppShareTarget(action = "https://a/s", post = true, multipart = true, files = listOf(com.searchbrowser.android.data.WebAppShareFiles("f", listOf("*/*"))))
         assertEquals(setOf(ShareFamily.IMAGE, ShareFamily.VIDEO, ShareFamily.AUDIO, ShareFamily.FILE), WebAppShareForms.families(t))

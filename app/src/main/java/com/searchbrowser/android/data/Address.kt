@@ -96,6 +96,22 @@ object Address {
         return if (host.startsWith("www.")) host.substring(4) else host
     }
 
+    /**
+     * The site as an app window's bar names it: [host], plus the port when it isn't the usual one
+     * for the scheme, since another port is another site.
+     */
+    fun site(urlString: String): String {
+        val uri = runCatching { URI(urlString) }.getOrNull() ?: return urlString
+        val host = host(urlString)
+        val port = uri.port
+        val usual = when (uri.scheme?.lowercase()) {
+            "http" -> 80
+            "https" -> 443
+            else -> -1
+        }
+        return if (uri.host != null && port != -1 && port != usual) "$host:$port" else host
+    }
+
     fun hostOrNull(urlString: String?): String? {
         if (urlString.isNullOrBlank()) return null
         val uri = runCatching { URI(urlString) }.getOrNull() ?: return null

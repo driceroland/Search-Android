@@ -137,7 +137,7 @@ class ShareActivity : ComponentActivity() {
         val query = text?.trim()?.takeIf { it.isNotEmpty() }
         if (query != null) {
             // A link anywhere in the text is what people mean to open.
-            val link = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(query)?.value
+            val link = WebAppShareForms.linkIn(query)
             startActivity(
                 Intent(Intent.ACTION_WEB_SEARCH)
                     .setClass(this, MainActivity::class.java)

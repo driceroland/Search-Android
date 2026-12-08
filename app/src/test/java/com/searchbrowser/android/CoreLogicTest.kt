@@ -38,6 +38,10 @@ class CoreLogicTest {
         assertEquals("github.com/driceroland/Search-iOS", Address.pretty("https://www.github.com/driceroland/Search-iOS"))
         assertEquals("github.com", Address.host("https://www.github.com/driceroland/Search-iOS"))
         assertEquals("example.com", Address.host("https://EXAMPLE.COM/"))
+        assertEquals("localhost:8081", Address.site("http://localhost:8081/b/"))
+        assertEquals("example.com", Address.site("https://www.example.com:443/x"))
+        assertEquals("example.com", Address.site("http://example.com:80/"))
+        assertEquals("example.com:8443", Address.site("https://example.com:8443/"))
     }
 
     @Test
