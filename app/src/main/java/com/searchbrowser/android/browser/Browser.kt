@@ -777,7 +777,7 @@ class Browser(val appContext: Context) {
             searches = emptyList()
             return
         }
-        val reqUrl = Prefs.engine.suggestionsUrl(words) ?: run {
+        val reqUrl = Prefs.engine.suggestionsUrl(words, Prefs.customSuggest) ?: run {
             searches = emptyList()
             return
         }

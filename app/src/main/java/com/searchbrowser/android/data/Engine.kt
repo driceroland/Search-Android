@@ -44,7 +44,15 @@ enum class Engine(val rawValue: String, val title: String) {
         return bareHost(custom) ?: STANDARD.title
     }
 
-    fun suggestionsUrl(words: String): String? {
+    /**
+     * Where the engine's suggestions come from, for the words so far. None for a
+     * custom engine unless it has a suggestions address (Settings), as on iOS.
+     */
+    fun suggestionsUrl(words: String, custom: String = ""): String? {
+        if (this == CUSTOM) {
+            if (!suggestionAccepts(custom)) return null
+            return url(words, written(custom))
+        }
         val q = encodeQuery(words)
         val base = when (this) {
             GOOGLE -> "https://suggestqueries.google.com/complete/search?client=firefox&q="
@@ -70,6 +78,22 @@ enum class Engine(val rawValue: String, val title: String) {
             URLEncoder.encode(text, "UTF-8").replace("+", "%20")
 
         fun accepts(template: String): Boolean = hostOf(template) != null
+
+        /**
+         * A custom address as people bring it: copied from another browser with
+         * {searchTerms} where the words go, or typed without its https://.
+         */
+        fun written(template: String): String {
+            var text = template.trim().replace("{searchTerms}", "%s")
+            if (text.isNotEmpty() && !text.contains("://")) text = "https://$text"
+            return text
+        }
+
+        /** Whether a custom engine's suggestions address can be asked: https, with %s where the words go. */
+        fun suggestionAccepts(template: String): Boolean {
+            val w = written(template)
+            return w.lowercase().startsWith("https://") && accepts(w)
+        }
 
         fun bareHost(template: String): String? {
             val h = hostOf(template) ?: return null

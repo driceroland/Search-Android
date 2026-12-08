@@ -68,6 +68,34 @@ class CoreLogicTest {
     }
 
     @Test
+    fun customEngineSuggestionsAddress() {
+        // Empty or unusable: a custom engine still sends nothing.
+        assertNull(Engine.CUSTOM.suggestionsUrl("kotlin", ""))
+        assertNull(Engine.CUSTOM.suggestionsUrl("kotlin", "http://example.com/suggest?q=%s"))
+        assertNull(Engine.CUSTOM.suggestionsUrl("kotlin", "https://example.com/suggest"))
+        assertFalse(Engine.suggestionAccepts("http://example.com/suggest?q=%s"))
+        // https with %s, typed without its scheme, or copied with {searchTerms}.
+        assertEquals(
+            "https://example.com/suggest?q=kotlin%20compose",
+            Engine.CUSTOM.suggestionsUrl("kotlin compose", "https://example.com/suggest?q=%s"),
+        )
+        assertEquals(
+            "https://example.com/ac?q=rust",
+            Engine.CUSTOM.suggestionsUrl("rust", "  example.com/ac?q=%s "),
+        )
+        assertEquals(
+            "https://example.com/ac?q=rust",
+            Engine.CUSTOM.suggestionsUrl("rust", "https://example.com/ac?q={searchTerms}"),
+        )
+        assertTrue(Engine.suggestionAccepts("example.com/ac?q={searchTerms}"))
+        // Built-in engines ignore the custom address.
+        assertEquals(
+            "https://duckduckgo.com/ac/?type=list&q=rust",
+            Engine.DUCKDUCKGO.suggestionsUrl("rust", "https://example.com/ac?q=%s"),
+        )
+    }
+
+    @Test
     fun siteSearchMatchingAndDoubleSpace() {
         assertEquals("YouTube", SiteSearch.match("yt")?.name)
         assertEquals("Reddit", SiteSearch.match("red")?.name)

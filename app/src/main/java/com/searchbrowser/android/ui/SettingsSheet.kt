@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -58,6 +59,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -214,7 +217,13 @@ fun SettingsDialog(
                     // Search engine
                     SectionBlock(
                         footer = if (Prefs.engineSuggestions) {
-                            tr("Suggestions come from %s as you type. Never in private tabs.", Prefs.engine.displayName(Prefs.customEngine))
+                            if (Prefs.engine == Engine.CUSTOM && !Engine.suggestionAccepts(Prefs.customSuggest)) {
+                                tr("No suggestions until the custom engine has an https suggestions address.")
+                            } else if (Prefs.engine == Engine.CUSTOM) {
+                                tr("Suggestions come from your suggestions address as you type. Never in private tabs.")
+                            } else {
+                                tr("Suggestions come from %s as you type. Never in private tabs.", Prefs.engine.displayName(Prefs.customEngine))
+                            }
                         } else {
                             tr("Nothing you type leaves your phone until you press Go.")
                         },
@@ -265,6 +274,35 @@ fun SettingsDialog(
                                     cursorBrush = SolidColor(colors.ink),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                            }
+                            SheetDivider()
+                            val suggestValid = Engine.suggestionAccepts(Prefs.customSuggest) || Prefs.customSuggest.isEmpty()
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Text(tr("Suggestions address (optional)"), fontSize = 12.sp, color = colors.muted)
+                                Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.fillMaxWidth()) {
+                                    if (Prefs.customSuggest.isEmpty()) {
+                                        // Same style as the field, so the row keeps its height as typing starts.
+                                        Text("https://example.com/suggest?q=%s", style = TextStyle(fontSize = 14.5.sp, color = colors.faint))
+                                    }
+                                    BasicTextField(
+                                        value = Prefs.customSuggest,
+                                        onValueChange = { Prefs.updateCustomSuggest(it) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Uri,
+                                            capitalization = KeyboardCapitalization.None,
+                                            autoCorrectEnabled = false,
+                                        ),
+                                        textStyle = TextStyle(fontSize = 14.5.sp, color = if (suggestValid) colors.ink else Color(0xFFD93025)),
+                                        cursorBrush = SolidColor(colors.ink),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                         SheetDivider()
