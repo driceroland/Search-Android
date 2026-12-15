@@ -8,6 +8,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
 
 /**
  * Local storage root for Search Android: small atomic JSON files + SharedPreferences.
@@ -20,6 +22,11 @@ object Store {
         private set
 
     val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serialWriteScope = CoroutineScope(
+        SupervisorJob() + Executors.newSingleThreadExecutor { r ->
+            Thread(r, "search-store-writer").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    )
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -37,10 +44,11 @@ object Store {
 
     fun file(name: String): File = File(folder, name)
 
+    @Synchronized
     fun writeAtomic(target: File, bytes: ByteArray) {
         try {
             target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.tmp")
+            val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
             tmp.writeBytes(bytes)
             if (!tmp.renameTo(target)) {
                 target.writeBytes(bytes)
@@ -51,7 +59,7 @@ object Store {
     }
 
     fun writeAtomicAsync(target: File, content: () -> ByteArray?) {
-        ioScope.launch {
+        serialWriteScope.launch {
             val bytes = content() ?: return@launch
             writeAtomic(target, bytes)
         }

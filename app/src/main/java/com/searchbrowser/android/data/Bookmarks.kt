@@ -8,6 +8,7 @@ import kotlinx.serialization.encodeToString
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 /**
@@ -68,12 +69,18 @@ object Bookmarks {
 
     fun findById(id: String): Bookmark? = flat(roots).firstOrNull { it.id == id }
 
-    fun adopt(fresh: List<Bookmark>) {
-        if (fresh == roots) return
-        val oldIds = flat(roots).map { it.id }.toSet()
-        val newIds = flat(fresh).map { it.id }.toSet()
+    fun adopt(fresh: List<Bookmark>, pushBack: Boolean = false) {
+        if (fresh == roots) {
+            if (pushBack) onChanged?.invoke()
+            return
+        }
+        val oldIds = flat(roots).map { it.id.uppercase() }.toSet()
+        val newIds = flat(fresh).map { it.id.uppercase() }.toSet()
         if ((oldIds - newIds).isNotEmpty()) {
-            val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", Locale.US).format(Date())
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val stamp = fmt.format(Date())
             val backup = roots
             Store.writeAtomicAsync(Store.file("bookmarks.before-$stamp.json")) {
                 Store.json.encodeToString(backup).toByteArray(Charsets.UTF_8)
@@ -82,6 +89,7 @@ object Bookmarks {
         roots = fresh
         if (fresh.isNotEmpty()) emptiedByHand = false
         write()
+        if (pushBack) onChanged?.invoke()
     }
 
     private fun changed() {

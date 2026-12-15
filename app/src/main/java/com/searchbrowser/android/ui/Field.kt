@@ -4,6 +4,7 @@ import com.searchbrowser.android.design.tr
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,20 +27,24 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -50,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +77,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -92,8 +99,11 @@ import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.data.SearchSite
 import com.searchbrowser.android.data.Suggestion
 import com.searchbrowser.android.data.Wallpaper
+import com.searchbrowser.android.design.DarkSearchColors
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.LocalPapered
+import com.searchbrowser.android.design.LocalSearchColors
+import com.searchbrowser.android.design.Motion
 import com.searchbrowser.android.design.Palette
 import kotlinx.coroutines.launch
 import kotlin.math.sin
@@ -140,21 +150,35 @@ fun FieldOverlay(
         }
     }
 
-    // Refusal shake animation
+    // Refusal shake animation (only fires on NEW refusals while Field is open; fades smoothly!)
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val shakeAnim = remember { Animatable(0f) }
+    var lastHandledRefusals by remember { mutableIntStateOf(browser.refusals) }
     var refused by remember { mutableStateOf(false) }
+    val refusedAlpha by animateFloatAsState(
+        targetValue = if (refused) 0.48f else 0f,
+        animationSpec = tween(if (refused) 80 else 360),
+        label = "refusedOutlineAlpha",
+    )
     LaunchedEffect(browser.refusals) {
-        if (browser.refusals > 0) {
+        if (browser.refusals > lastHandledRefusals) {
+            lastHandledRefusals = browser.refusals
             Feel.refuse()
             refused = true
             shakeAnim.snapTo(0f)
             shakeAnim.animateTo(1f, tween(480))
-            kotlinx.coroutines.delay(1100L)
             refused = false
         }
     }
+    LaunchedEffect(browser.editing) {
+        if (!browser.editing) refused = false
+    }
 
-    var dropOffset by remember { mutableFloatStateOf(0f) }
+    val dropAnim = remember { Animatable(0f) }
+    val dropReachPx = with(density) { 90.dp.toPx() }
+    val shakeAmplitudePx = with(density) { 7.dp.toPx() }
+    var lastDropDy by remember { mutableFloatStateOf(0f) }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Dimmed backdrop (tap outside to dismiss)
@@ -201,29 +225,41 @@ fun FieldOverlay(
             }
         }
 
-        CompositionLocalProvider(LocalPapered provides papered) {
+        CompositionLocalProvider(
+            LocalPapered provides papered,
+            LocalSearchColors provides (if (papered) DarkSearchColors else colors),
+        ) {
+            val fieldColors = Palette.current
             Column(
                 verticalArrangement = Arrangement.Bottom,
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .graphicsLayer {
-                        translationY = dropOffset
+                        translationY = dropAnim.value
                     }
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragEnd = {
-                                if (dropOffset > 90f) {
+                                val projected = dropAnim.value + lastDropDy * 4f
+                                if (projected > dropReachPx) {
                                     browser.dismissField()
                                 }
-                                dropOffset = 0f
+                                lastDropDy = 0f
+                                scope.launch { dropAnim.animateTo(0f, Motion.settle) }
                             },
-                            onDragCancel = { dropOffset = 0f },
+                            onDragCancel = {
+                                lastDropDy = 0f
+                                scope.launch { dropAnim.animateTo(0f, Motion.settle) }
+                            },
                             onDrag = { _, dragAmount ->
-                                if (dragAmount.y > 0f || dropOffset > 0f) {
-                                    dropOffset = (dropOffset + dragAmount.y).coerceAtLeast(0f)
+                                lastDropDy = dragAmount.y
+                                val next = (dropAnim.value + dragAmount.y).coerceAtLeast(0f)
+                                if (next > 0f || dropAnim.value > 0f) {
+                                    scope.launch { dropAnim.snapTo(next) }
                                 }
                             },
                         )
@@ -239,13 +275,15 @@ fun FieldOverlay(
                         },
                     )
                     Spacer(Modifier.height(8.dp))
-                } else if (blank && browser.typed.isEmpty()) {
-                    StartSection(browser = browser)
+                } else if (blank && browser.typed.isEmpty() && browser.site == null) {
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
+                        StartSection(browser = browser)
+                    }
                     Spacer(Modifier.height(8.dp))
                 }
 
                 // The Field pill itself
-                val shakePx = sin(shakeAnim.value * Math.PI * 6).toFloat() * 14f * (1f - shakeAnim.value)
+                val shakePx = sin(shakeAnim.value * Math.PI * 6).toFloat() * shakeAmplitudePx * (1f - shakeAnim.value)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -261,9 +299,9 @@ fun FieldOverlay(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(
-                                if (refused) Modifier.border(
+                                if (refusedAlpha > 0.01f) Modifier.border(
                                     1.2.dp,
-                                    Color.Red.copy(alpha = 0.45f),
+                                    Color.Red.copy(alpha = refusedAlpha),
                                     RoundedCornerShape(24.dp),
                                 ) else Modifier,
                             ),
@@ -282,7 +320,7 @@ fun FieldOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(colors.wash)
+                                        .background(fieldColors.wash)
                                         .clickable {
                                             Feel.tick()
                                             browser.leaveSite()
@@ -294,7 +332,7 @@ fun FieldOverlay(
                                         text = named.name,
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = colors.ink,
+                                        color = fieldColors.ink,
                                         maxLines = 1,
                                     )
                                 }
@@ -313,7 +351,7 @@ fun FieldOverlay(
                                     Text(
                                         text = placeholder,
                                         fontSize = 16.sp,
-                                        color = colors.ink.copy(alpha = 0.34f),
+                                        color = fieldColors.ink.copy(alpha = 0.34f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -324,7 +362,7 @@ fun FieldOverlay(
                                     Text(
                                         text = buildAnnotatedString {
                                             withStyle(SpanStyle(color = Color.Transparent)) { append(textValue.text) }
-                                            withStyle(SpanStyle(color = colors.ink.copy(alpha = 0.38f))) { append(ending) }
+                                            withStyle(SpanStyle(color = fieldColors.ink.copy(alpha = 0.38f))) { append(ending) }
                                         },
                                         fontSize = 16.sp,
                                         maxLines = 1,
@@ -334,13 +372,18 @@ fun FieldOverlay(
                                 BasicTextField(
                                     value = textValue,
                                     onValueChange = { next ->
-                                        textValue = next
+                                        val cleaned = if (next.text.contains('\n') || next.text.contains('\r')) {
+                                            next.copy(text = next.text.replace("\n", "").replace("\r", ""))
+                                        } else {
+                                            next
+                                        }
+                                        textValue = cleaned
                                         refused = false
-                                        browser.updateTyped(next.text)
+                                        browser.updateTyped(cleaned.text)
                                     },
                                     singleLine = true,
-                                    textStyle = TextStyle(fontSize = 16.sp, color = colors.ink),
-                                    cursorBrush = SolidColor(colors.ink),
+                                    textStyle = TextStyle(fontSize = 16.sp, color = fieldColors.ink),
+                                    cursorBrush = SolidColor(fieldColors.ink),
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Uri,
                                         imeAction = ImeAction.Go,
@@ -355,6 +398,11 @@ fun FieldOverlay(
                                         .focusRequester(focusRequester)
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type == KeyEventType.KeyDown &&
+                                                (ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                                            ) {
+                                                browser.submit()
+                                                true
+                                            } else if (ev.type == KeyEventType.KeyDown &&
                                                 ev.key == Key.Backspace &&
                                                 textValue.text.isEmpty() &&
                                                 browser.site != null
@@ -473,7 +521,7 @@ private fun SuggestionsCard(
                                 tint = colors.muted,
                                 modifier = Modifier.size(13.dp),
                             )
-                            Text(tr("Switch"), fontSize = 12.sp, color = colors.muted)
+                            Text(tr("Switch to tab"), fontSize = 12.sp, color = colors.muted)
                         }
                     } else {
                         Box(
@@ -532,6 +580,25 @@ private fun SiteOfferRow(
                 color = colors.muted,
                 maxLines = 1,
             )
+        }
+        // Dual space-keycap hint badges matching Field.swift
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(2) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = 22.dp, height = 18.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .border(0.75.dp, colors.muted.copy(alpha = 0.4f), RoundedCornerShape(5.dp)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SpaceBar,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -607,6 +674,7 @@ private fun StartGrid(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 4.dp),
     ) {
         if (allBookmarks) {
@@ -648,17 +716,23 @@ private fun BookmarksTileGroup(
         ) {
             Text(
                 text = tr("Bookmarks"),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = overPaperColor(muted = true),
+                style = TextStyle(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = overPaperColor(muted = true),
+                    shadow = overPaperShadow(),
+                ),
             )
             Spacer(Modifier.weight(1f))
             if (showEdit) {
                 Text(
                     text = tr("Edit"),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = overPaperColor(muted = false),
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = overPaperColor(muted = false),
+                        shadow = overPaperShadow(),
+                    ),
                     modifier = Modifier.clickable {
                         Feel.tick()
                         browser.bookmarkFolderId = null
@@ -708,8 +782,10 @@ private fun StartBookmarkTile(
                         }
                     },
                     onLongClick = {
-                        Feel.nudge()
-                        menuOpen = true
+                        if (!mark.isFolder) {
+                            Feel.nudge()
+                            menuOpen = true
+                        }
                     },
                 ),
         ) {
@@ -733,20 +809,25 @@ private fun StartBookmarkTile(
             }
             Text(
                 text = mark.title.ifBlank { mark.url?.let(Address::host) ?: "" },
-                fontSize = 11.5.sp,
-                color = overPaperColor(),
+                style = TextStyle(
+                    fontSize = 11.5.sp,
+                    color = overPaperColor(),
+                    shadow = overPaperShadow(),
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(
-                text = { Text(tr("Remove from Bookmarks")) },
-                onClick = {
-                    menuOpen = false
-                    Bookmarks.remove(mark.id)
-                },
-            )
+        if (!mark.isFolder) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(tr("Remove from Bookmarks")) },
+                    onClick = {
+                        menuOpen = false
+                        Bookmarks.remove(mark.id)
+                    },
+                )
+            }
         }
     }
 }
@@ -761,9 +842,12 @@ private fun OftenTileGroup(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = tr("Often visited"),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = overPaperColor(muted = true),
+            style = TextStyle(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = overPaperColor(muted = true),
+                shadow = overPaperShadow(),
+            ),
             modifier = Modifier.padding(horizontal = 6.dp),
         )
         sites.chunked(4).forEach { row ->

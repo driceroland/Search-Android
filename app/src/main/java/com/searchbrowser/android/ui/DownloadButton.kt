@@ -3,6 +3,13 @@ package com.searchbrowser.android.ui
 import com.searchbrowser.android.design.tr
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -38,116 +45,128 @@ import com.searchbrowser.android.design.Palette
 fun DownloadFloatingButton(
     modifier: Modifier = Modifier,
 ) {
-    val shown = Downloads.shown ?: return
+    val shown = Downloads.shown
     val colors = Palette.current
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier) {
-        GlassSurface(
-            shape = CircleShape,
-            modifier = Modifier
-                .size(44.dp)
-                .clickable { menuOpen = true },
-        ) {
-            when (shown) {
-                DownloadShown.Going -> {
-                    val p = Downloads.progress.coerceIn(0.05f, 1f)
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
-                        Canvas(modifier = Modifier.size(26.dp)) {
-                            val stroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-                            drawArc(
-                                color = colors.faint.copy(alpha = 0.4f),
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                style = stroke,
-                            )
-                            drawArc(
-                                color = colors.ink,
-                                startAngle = -90f,
-                                sweepAngle = 360f * p,
-                                useCenter = false,
-                                style = stroke,
+    AnimatedVisibility(
+        visible = shown != null,
+        enter = scaleIn(initialScale = 0.7f, animationSpec = tween(180)) + fadeIn(tween(150)),
+        exit = scaleOut(targetScale = 0.7f, animationSpec = tween(160)) + fadeOut(tween(140)),
+        modifier = modifier,
+    ) {
+        val current = shown ?: return@AnimatedVisibility
+        Box {
+            GlassSurface(
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clickable { menuOpen = true },
+            ) {
+                when (current) {
+                    DownloadShown.Going -> {
+                        val animProgress by animateFloatAsState(
+                            targetValue = Downloads.progress.coerceIn(0.05f, 1f),
+                            animationSpec = tween(140),
+                            label = "downloadRingProgress",
+                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
+                            Canvas(modifier = Modifier.size(26.dp)) {
+                                val stroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                                drawArc(
+                                    color = colors.faint.copy(alpha = 0.4f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = stroke,
+                                )
+                                drawArc(
+                                    color = colors.ink,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * animProgress,
+                                    useCenter = false,
+                                    style = stroke,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = tr("Downloading…"),
+                                tint = colors.ink,
+                                modifier = Modifier.size(13.dp),
                             )
                         }
+                    }
+                    is DownloadShown.Done -> {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowDownward,
-                            contentDescription = "Downloading",
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = tr("Downloaded %s", current.fileName),
                             tint = colors.ink,
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(18.dp).align(Alignment.Center),
+                        )
+                    }
+                    DownloadShown.Failed -> {
+                        Icon(
+                            imageVector = Icons.Rounded.PriorityHigh,
+                            contentDescription = tr("The download didn't finish"),
+                            tint = colors.ink,
+                            modifier = Modifier.size(18.dp).align(Alignment.Center),
                         )
                     }
                 }
-                is DownloadShown.Done -> {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Download finished",
-                        tint = colors.ink,
-                        modifier = Modifier.size(18.dp).align(Alignment.Center),
-                    )
-                }
-                DownloadShown.Failed -> {
-                    Icon(
-                        imageVector = Icons.Rounded.PriorityHigh,
-                        contentDescription = "Download failed",
-                        tint = colors.ink,
-                        modifier = Modifier.size(18.dp).align(Alignment.Center),
-                    )
-                }
             }
-        }
 
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            when (shown) {
-                is DownloadShown.Done -> {
-                    DropdownMenuItem(
-                        text = { Text("Open ${shown.fileName}") },
-                        onClick = {
-                            menuOpen = false
-                            Downloads.dismiss()
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(shown.uri, shown.mimeType)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                when (current) {
+                    is DownloadShown.Done -> {
+                        DropdownMenuItem(
+                            text = { Text(tr("Open %s", current.fileName)) },
+                            onClick = {
+                                menuOpen = false
+                                Downloads.dismiss()
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(current.uri, current.mimeType)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(intent)
                                 }
-                                context.startActivity(intent)
-                            }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(tr("Share…")) },
-                        onClick = {
-                            menuOpen = false
-                            Downloads.dismiss()
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = shown.mimeType
-                                    putExtra(Intent.EXTRA_STREAM, shown.uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(tr("Share…")) },
+                            onClick = {
+                                menuOpen = false
+                                Downloads.dismiss()
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = current.mimeType
+                                        putExtra(Intent.EXTRA_STREAM, current.uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, current.fileName))
                                 }
-                                context.startActivity(Intent.createChooser(intent, shown.fileName))
-                            }
-                        },
-                    )
-                }
-                DownloadShown.Going -> {
-                    DropdownMenuItem(
-                        text = { Text(tr("Stop Download")) },
-                        onClick = {
-                            menuOpen = false
-                            Downloads.cancel()
-                        },
-                    )
-                }
-                DownloadShown.Failed -> {
-                    DropdownMenuItem(
-                        text = { Text("Dismiss") },
-                        onClick = {
-                            menuOpen = false
-                            Downloads.dismiss()
-                        },
-                    )
+                            },
+                        )
+                    }
+                    DownloadShown.Going -> {
+                        DropdownMenuItem(
+                            text = { Text(tr("Stop Download")) },
+                            onClick = {
+                                menuOpen = false
+                                Downloads.cancel()
+                            },
+                        )
+                    }
+                    DownloadShown.Failed -> {
+                        DropdownMenuItem(
+                            text = { Text(tr("Dismiss")) },
+                            onClick = {
+                                menuOpen = false
+                                Downloads.dismiss()
+                            },
+                        )
+                    }
                 }
             }
         }

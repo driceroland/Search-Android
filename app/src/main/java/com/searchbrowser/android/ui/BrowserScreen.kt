@@ -13,7 +13,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -83,9 +87,15 @@ fun BrowserShell(
         browser.redusk()
     }
     LaunchedEffect(browser.settings, browser.showingTabs, Dusk.revision) {
-        if (!browser.settings && !browser.showingTabs && Dusk.active && Dusk.frameIsDark) {
+        if (!browser.settings && !browser.showingTabs) {
             kotlinx.coroutines.delay(180L)
             browser.redusk()
+        }
+    }
+    LaunchedEffect(browser.showingTabs, browser.editing, browser.activeId) {
+        if (browser.showingTabs || browser.editing) {
+            browser.stopZap()
+            browser.stopFind()
         }
     }
 
@@ -137,13 +147,43 @@ fun BrowserShell(
         LaunchedEffect(isRoomy) { browser.roomy = isRoomy }
 
         Row(modifier = Modifier.fillMaxSize()) {
-            if (isRoomy && Prefs.sidebar) {
+            AnimatedVisibility(
+                visible = isRoomy && Prefs.sidebar,
+                enter = slideInHorizontally { -it } + fadeIn(),
+                exit = slideOutHorizontally { -it } + fadeOut(),
+            ) {
                 BrowserSidebar(browser = browser)
             }
             BrowserContent(
                 browser = browser,
                 modifier = Modifier.weight(1f).fillMaxSize(),
             )
+        }
+
+        // Full-screen Modal Sheets (rendered in-window above Sidebar + Content for true edge-to-edge bars!)
+        AnimatedVisibility(
+            visible = browser.settings,
+            enter = slideInVertically { it / 6 } + fadeIn(),
+            exit = slideOutVertically { it / 6 } + fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            SettingsDialog(browser = browser, onDismiss = { browser.settings = false })
+        }
+        AnimatedVisibility(
+            visible = browser.showingBookmarks,
+            enter = slideInVertically { it / 6 } + fadeIn(),
+            exit = slideOutVertically { it / 6 } + fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            BookmarksDialog(browser = browser, onDismiss = { browser.showingBookmarks = false })
+        }
+        AnimatedVisibility(
+            visible = browser.showingOthers,
+            enter = slideInVertically { it / 6 } + fadeIn(),
+            exit = slideOutVertically { it / 6 } + fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            OtherTabsDialog(browser = browser, onDismiss = { browser.showingOthers = false })
         }
     }
 }
@@ -190,7 +230,7 @@ private fun BrowserContent(
             if (abs(walkOffset) <= widthPx * 0.33f) null
             else {
                 val target = browser.neighbour(if (walkOffset < 0f) 1 else -1)
-                target?.short ?: if (walkOffset < 0f) "New tab" else null
+                target?.short ?: if (walkOffset < 0f) tr("New tab") else null
             }
         }
 
@@ -290,43 +330,7 @@ private fun BrowserContent(
             )
         }
 
-        // 4. Held menu scrim & floating panel
-        AnimatedVisibility(
-            visible = browser.holding,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.16f))
-                    .clickable(
-                        interactionSource = null,
-                        indication = null,
-                        onClick = { browser.holding = false },
-                    ),
-            )
-        }
-        AnimatedVisibility(
-            visible = browser.holding && browser.active != null,
-            enter = fadeIn() + scaleIn(initialScale = 0.92f),
-            exit = fadeOut() + scaleOut(targetScale = 0.92f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = Metrics.pill + 18.dp),
-        ) {
-            browser.active?.let { tab ->
-                HeldMenu(
-                    browser = browser,
-                    tab = tab,
-                    onDismiss = { browser.holding = false },
-                )
-            }
-        }
-
-        // 5. Bottom Pill Bar (shared across page & Tabs Sheet!)
+        // 4. Bottom Pill Bar (shared across page & Tabs Sheet, UNDER Held menu!)
         val showPill = !browser.editing && !browser.finding && browser.zapping == null && browser.active != null
         if (showPill) {
             browser.active?.let { tab ->
@@ -338,6 +342,8 @@ private fun BrowserContent(
                     closedTabs = browser.closed,
                     heading = heading,
                     overTabs = browser.showingTabs,
+                    morph = lift.coerceIn(0f, 1f),
+                    interactive = !browser.holding,
                     newPrivate = browser.privateView,
                     hasOtherDevices = othersOpen,
                     onTapAddress = { browser.edit() },
@@ -368,7 +374,7 @@ private fun BrowserContent(
                         val targetTab = browser.neighbour(reachDir)
                         val canGo = targetTab != null || reachDir == 1
                         val projected = dx + speed * 0.15f
-                        val shouldSwitch = canGo && abs(projected) > widthPx * 0.42f && (projected < 0f) == (dx < 0f)
+                        val shouldSwitch = canGo && abs(projected) > widthPx * 0.46f && (projected < 0f) == (dx < 0f)
                         scope.launch {
                             if (shouldSwitch) {
                                 val endX = -reachDir * (widthPx + gapPx)
@@ -424,6 +430,43 @@ private fun BrowserContent(
             }
         }
 
+        // 5. Held menu scrim & floating panel (ABOVE PillBar so it captures outside taps!)
+        AnimatedVisibility(
+            visible = browser.holding,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.16f))
+                    .clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = { browser.holding = false },
+                    ),
+            )
+        }
+        AnimatedVisibility(
+            visible = browser.holding && browser.active != null,
+            enter = fadeIn() + scaleIn(initialScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 1f)),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 1f)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 8.dp, bottom = Metrics.pill + 18.dp),
+        ) {
+            browser.active?.let { tab ->
+                HeldMenu(
+                    browser = browser,
+                    tab = tab,
+                    onDismiss = { browser.holding = false },
+                )
+            }
+        }
+
         // 6. Hide Elements (Zap) Bar
         AnimatedVisibility(
             visible = browser.zapping != null,
@@ -471,8 +514,15 @@ private fun BrowserContent(
         }
 
         // 10. Live Peek link preview
-        browser.peek?.let { peek ->
-            PeekOverlay(browser = browser, peek = peek)
+        AnimatedVisibility(
+            visible = browser.peek != null,
+            enter = fadeIn() + scaleIn(initialScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 0f)),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 0f)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            browser.peek?.let { peek ->
+                PeekOverlay(browser = browser, peek = peek)
+            }
         }
 
         // 11. Toast capsule above the Pill
@@ -506,27 +556,30 @@ private fun BrowserContent(
         }
     }
 
-    // Modal Dialogs & Sheets
-    if (browser.settings) {
-        SettingsDialog(browser = browser, onDismiss = { browser.settings = false })
-    }
-    if (browser.showingBookmarks) {
-        BookmarksDialog(browser = browser, onDismiss = { browser.showingBookmarks = false })
-    }
-    if (browser.showingOthers) {
-        OtherTabsDialog(browser = browser, onDismiss = { browser.showingOthers = false })
-    }
     if (browser.siteSheet) {
         browser.active?.let { tab ->
             SiteSettingsSheet(browser = browser, tab = tab, onDismiss = { browser.siteSheet = false })
         }
+    }
+    browser.pendingPermission?.let { perm ->
+        AlertDialog(
+            onDismissRequest = perm.onDeny,
+            title = { Text(perm.host) },
+            text = { Text(perm.message) },
+            confirmButton = {
+                TextButton(onClick = perm.onAllow) { Text(tr("Allow")) }
+            },
+            dismissButton = {
+                TextButton(onClick = perm.onDeny) { Text(tr("Deny")) }
+            },
+        )
     }
     if (browser.askingCloseAll) {
         val loose = browser.looseCount
         AlertDialog(
             onDismissRequest = { browser.askingCloseAll = false },
             title = {
-                Text(if (browser.pinnedCount > 0) "Close every tab but the pinned ones?" else "Close every tab?")
+                Text(tr(if (browser.pinnedCount > 0) "Close every tab but the pinned ones?" else "Close every tab?"))
             },
             confirmButton = {
                 TextButton(
@@ -536,18 +589,20 @@ private fun BrowserContent(
                         browser.closeAll()
                     },
                 ) {
-                    Text(if (loose == 1) "Close 1 Tab" else "Close $loose Tabs", color = Color(0xFFD93025))
+                    Text(
+                        if (loose == 1) tr("Close 1 Tab") else tr("Close %d Tabs", loose),
+                        color = Color(0xFFD93025),
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { browser.askingCloseAll = false }) { Text("Cancel") }
+                TextButton(onClick = { browser.askingCloseAll = false }) { Text(tr("Cancel")) }
             },
         )
     }
     if (browser.askingFire) {
         AlertDialog(
             onDismissRequest = { browser.askingFire = false },
-            title = { Text("Clear Everything?") },
             text = {
                 Text(tr("Close every tab and clear history and website data? Pins stay. You'll be signed out of every site."))
             },
@@ -564,7 +619,7 @@ private fun BrowserContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { browser.askingFire = false }) { Text("Cancel") }
+                TextButton(onClick = { browser.askingFire = false }) { Text(tr("Cancel")) }
             },
         )
     }

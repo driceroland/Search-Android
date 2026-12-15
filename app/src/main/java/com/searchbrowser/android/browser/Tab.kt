@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Store
+import com.searchbrowser.android.design.tr
 import com.searchbrowser.android.engine.ScrollEvent
 import com.searchbrowser.android.engine.SearchWebView
 import kotlinx.coroutines.launch
@@ -35,7 +36,8 @@ class ChromeState {
     var folded by mutableStateOf(false)
         private set
 
-    private val travelPx = 132f
+    private val travelPx: Float
+        get() = 44f * (runCatching { Store.appContext.resources.displayMetrics.density }.getOrDefault(3f))
 
     fun follow(event: ScrollEvent) {
         when (event) {
@@ -98,6 +100,7 @@ class Tab(
     var pull by mutableFloatStateOf(0f)
     var waking by mutableStateOf(false)
     var hasCommittedPage: Boolean = false
+    var needsReload: Boolean = false
     var seenMs: Long = System.currentTimeMillis()
 
     var pendingUrl: String? = null
@@ -111,14 +114,14 @@ class Tab(
         get() = when {
             title.isNotBlank() -> title
             address != null -> Address.pretty(address!!)
-            else -> "New tab"
+            else -> tr("New tab")
         }
 
     val letter: String
         get() = address?.let { Address.host(it).firstOrNull()?.uppercase() } ?: ""
 
     val short: String
-        get() = address?.let { Address.host(it) } ?: "Search or enter an address"
+        get() = address?.let { Address.host(it) } ?: tr("Search or enter an address")
 
     val isInsecureHttp: Boolean
         get() = address?.startsWith("http://", ignoreCase = true) == true
@@ -135,13 +138,22 @@ class Tab(
         return created
     }
 
-    fun go(url: String, context: Context, configure: (SearchWebView) -> Unit) {
+    fun go(
+        url: String,
+        context: Context,
+        configure: (SearchWebView) -> Unit,
+        prepareLoad: ((SearchWebView, String) -> Unit)? = null,
+    ) {
         pendingUrl = null
         failure = null
         reading = false
+        dusked = false
+        duskNative = null
+        needsReload = false
         address = url
         title = ""
         val wv = ensureWebView(context, configure)
+        prepareLoad?.invoke(wv, url)
         wv.loadUrl(url)
     }
 
@@ -155,11 +167,24 @@ class Tab(
         snapshot = Snapshots.read(key)
     }
 
-    fun wake(context: Context, configure: (SearchWebView) -> Unit) {
-        val url = pendingUrl ?: return
+    fun wake(
+        context: Context,
+        configure: (SearchWebView) -> Unit,
+        prepareLoad: ((SearchWebView, String) -> Unit)? = null,
+    ) {
+        val url = pendingUrl ?: run {
+            if (needsReload) {
+                val reloadUrl = address ?: return
+                needsReload = false
+                go(reloadUrl, context, configure, prepareLoad)
+            }
+            return
+        }
         pendingUrl = null
-        waking = snapshot != null
+        needsReload = false
+        waking = true
         val wv = ensureWebView(context, configure)
+        prepareLoad?.invoke(wv, url)
         val b = savedBundle
         savedBundle = null
         if (b != null) {
@@ -170,6 +195,11 @@ class Tab(
         } else {
             wv.loadUrl(url)
         }
+    }
+
+    fun detachDeadWebView() {
+        webView?.teardown()
+        webView = null
     }
 
     fun saveStateBytes(): ByteArray? {
@@ -227,6 +257,7 @@ class Tab(
     fun capture(isDark: Boolean) {
         val wv = webView ?: return
         if (isBlank || wv.width <= 0 || wv.height <= 0) return
+        if (loading && progress < 0.8f && snapshot != null) return
         val fill = if (isDark) Color.rgb(28, 28, 28) else Color.WHITE
         val bmp = wv.captureSnapshot(fill) ?: return
         snapshot = bmp

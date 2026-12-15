@@ -8,7 +8,9 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -18,7 +20,9 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.searchbrowser.android.data.Prefs
+import com.searchbrowser.android.design.Feel
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 sealed class ScrollEvent {
     data class By(val dyPx: Float) : ScrollEvent()
@@ -47,6 +51,7 @@ class SearchWebView(
 ) : WebView(context) {
 
     var onScrollEvent: ((ScrollEvent) -> Unit)? = null
+    var onScrollReadEdge: (() -> Unit)? = null
     var onPullProgress: ((Float) -> Unit)? = null
     var onPullRefresh: (() -> Unit)? = null
     var onPeekLink: ((String) -> Unit)? = null
@@ -61,10 +66,13 @@ class SearchWebView(
     private val density = context.resources.displayMetrics.density
     private val pullReachPx = 80f * density
     private val swipeReachPx = 110f * density
+    private val swipeFlickVelocityPx = 700f * density
     private val edgeDeadzonePx = 28f * density
 
     private val docStartHandlers = mutableListOf<ScriptHandler>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var velocityTracker: VelocityTracker? = null
+    private var scrollIdleRunnable: Runnable? = null
 
     // Touch tracking
     private var downX = 0f
@@ -73,11 +81,22 @@ class SearchWebView(
     private var downTime = 0L
     private var startedAtTop = false
     private var pulling = false
+    private var pullCrossed = false
     private var swiping = false
     private var swipeBack = true
+    private var swipeCrossed = false
     private var swipeDecided = false
     private var longPressTriggered = false
     private var longPressRunnable: Runnable? = null
+    private var currentZoomScale: Float = density
+
+    val profileCookieManager: CookieManager
+        get() {
+            if (isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                runCatching { return WebViewCompat.getProfile(this).cookieManager }
+            }
+            return CookieManager.getInstance()
+        }
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
@@ -92,8 +111,10 @@ class SearchWebView(
             }
         }
 
-        defaultUserAgent = settings.userAgentString
+        // Strip "; wv" token so Google OAuth and modern sites treat Search as a full browser.
+        defaultUserAgent = settings.userAgentString.replace("; wv)", ")").replace("; wv;", ";")
         settings.apply {
+            userAgentString = defaultUserAgent
             javaScriptEnabled = true
             domStorageEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
@@ -113,9 +134,13 @@ class SearchWebView(
             runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false) }
         }
 
-        val cm = CookieManager.getInstance()
+        val cm = profileCookieManager
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(this, !isPrivate)
+    }
+
+    fun updateZoomScale(newScale: Float) {
+        if (newScale > 0f) currentZoomScale = newScale
     }
 
     fun applyDesktopMode(desktop: Boolean) {
@@ -128,7 +153,7 @@ class SearchWebView(
     }
 
     fun applyTextZoom(zoom: Double) {
-        val pct = (zoom * 100.0).toInt().coerceIn(50, 300)
+        val pct = (zoom * 100.0).roundToInt().coerceIn(50, 300)
         if (settings.textZoom != pct) {
             settings.textZoom = pct
         }
@@ -174,6 +199,26 @@ class SearchWebView(
         } else if (abs(dy) > 0.5f) {
             onScrollEvent?.invoke(ScrollEvent.By(dy))
         }
+        onScrollReadEdge?.invoke()
+        scheduleScrollIdle()
+    }
+
+    private fun scheduleScrollIdle() {
+        scrollIdleRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (!pulling && !swiping) {
+                onScrollEvent?.invoke(ScrollEvent.Rest)
+            }
+        }
+        scrollIdleRunnable = r
+        mainHandler.postDelayed(r, 140L)
+    }
+
+    private fun cancelWebViewTouch(x: Float, y: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, x, y, 0)
+        super.onTouchEvent(cancel)
+        cancel.recycle()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -201,22 +246,41 @@ class SearchWebView(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                 downX = event.x
                 downY = event.y
                 lastY = event.y
                 downTime = System.currentTimeMillis()
                 startedAtTop = scrollY <= 2
                 pulling = false
+                pullCrossed = false
                 swiping = false
+                swipeCrossed = false
                 swipeDecided = false
                 longPressTriggered = false
                 scheduleLongPress(event.x, event.y)
             }
 
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Multi-touch (pinch zoom): cancel peek long-press and swipe/pull.
+                cancelPeekLongPress()
+                if (swiping) {
+                    swiping = false
+                    swipeCrossed = false
+                    onSwipeProgress?.invoke(SwipeProgress(active = false))
+                }
+                if (pulling) {
+                    pulling = false
+                    pullCrossed = false
+                    onPullProgress?.invoke(0f)
+                }
+            }
+
             MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(event)
                 val dx = event.x - downX
                 val dy = event.y - downY
-                val stepDy = lastY - event.y
                 lastY = event.y
 
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
@@ -224,17 +288,36 @@ class SearchWebView(
                 }
 
                 // Pull to refresh at top of page
-                if (startedAtTop && !swiping && dy > touchSlop && abs(dy) > abs(dx) * 1.3f && scrollY <= 2) {
-                    pulling = true
+                if (startedAtTop && !swiping && event.pointerCount == 1 &&
+                    dy > touchSlop && abs(dy) > abs(dx) * 1.3f && scrollY <= 2
+                ) {
+                    if (!pulling) {
+                        pulling = true
+                        cancelWebViewTouch(event.x, event.y)
+                    }
                     val p = ((dy - touchSlop) / pullReachPx).coerceIn(0f, 1.15f)
+                    val crossed = p >= 1f
+                    if (crossed != pullCrossed) {
+                        pullCrossed = crossed
+                        Feel.cross()
+                    }
                     onPullProgress?.invoke(p.coerceAtMost(1f))
+                    return true
                 } else if (pulling) {
                     val p = ((dy - touchSlop) / pullReachPx).coerceIn(0f, 1f)
+                    val crossed = p >= 1f
+                    if (crossed != pullCrossed) {
+                        pullCrossed = crossed
+                        Feel.cross()
+                    }
                     onPullProgress?.invoke(p)
+                    return true
                 }
 
                 // Swipe anywhere to go back / forward
-                if (!pulling && !swipeDecided && Prefs.swipeAnywhere && (abs(dx) > touchSlop * 1.5f || abs(dy) > touchSlop * 1.5f)) {
+                if (!pulling && !swipeDecided && Prefs.swipeAnywhere && event.pointerCount == 1 &&
+                    (abs(dx) > touchSlop * 1.5f || abs(dy) > touchSlop * 1.5f)
+                ) {
                     swipeDecided = true
                     val awayFromEdge = downX > edgeDeadzonePx && downX < width - edgeDeadzonePx
                     val clearlySideways = abs(dx) > abs(dy) * 1.6f
@@ -244,46 +327,64 @@ class SearchWebView(
                     if (awayFromEdge && clearlySideways && canNav && !pageScrollsSide) {
                         swiping = true
                         swipeBack = wantBack
+                        swipeCrossed = false
+                        cancelWebViewTouch(event.x, event.y)
                     }
                 }
 
                 if (swiping) {
                     val travel = dx * (if (swipeBack) 1f else -1f)
+                    val frac = (travel / swipeReachPx).coerceAtLeast(0f)
+                    val crossed = frac >= 1f
+                    if (crossed != swipeCrossed) {
+                        swipeCrossed = crossed
+                        Feel.cross()
+                    }
                     onSwipeProgress?.invoke(
                         SwipeProgress(
                             active = true,
                             isBack = swipeBack,
-                            fraction = (travel / swipeReachPx).coerceAtLeast(0f),
+                            fraction = frac,
                         )
                     )
-                }
-
-                if (!pulling && !swiping && scrollY > 2 && abs(stepDy) > 0.5f) {
-                    onScrollEvent?.invoke(ScrollEvent.By(stepDy))
+                    return true
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 cancelPeekLongPress()
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                velocityTracker?.recycle()
+                velocityTracker = null
+
                 val dx = event.x - downX
                 val dy = event.y - downY
+                var consumed = false
                 if (pulling) {
                     val shouldRefresh = event.actionMasked == MotionEvent.ACTION_UP &&
                         (dy - touchSlop) >= pullReachPx
                     pulling = false
+                    pullCrossed = false
                     onPullProgress?.invoke(0f)
                     if (shouldRefresh) onPullRefresh?.invoke()
+                    consumed = true
                 }
                 if (swiping) {
                     val travel = dx * (if (swipeBack) 1f else -1f)
-                    val shouldNav = event.actionMasked == MotionEvent.ACTION_UP && travel >= swipeReachPx
+                    val dirSpeed = vx * (if (swipeBack) 1f else -1f)
+                    val shouldNav = event.actionMasked == MotionEvent.ACTION_UP &&
+                        (travel >= swipeReachPx || (travel > swipeReachPx * 0.45f && dirSpeed > swipeFlickVelocityPx))
                     val backDir = swipeBack
                     swiping = false
-                    onSwipeProgress?.invoke(SwipeProgress(active = false))
+                    swipeCrossed = false
+                    onSwipeProgress?.invoke(SwipeProgress(active = false, isBack = backDir, fraction = if (shouldNav) 1.5f else 0f))
                     if (shouldNav) onSwipeNavigate?.invoke(backDir)
+                    consumed = true
                 }
-                onScrollEvent?.invoke(ScrollEvent.Rest)
-                if (longPressTriggered) {
+                scheduleScrollIdle()
+                if (consumed || longPressTriggered) {
                     longPressTriggered = false
                     return true
                 }
@@ -306,9 +407,10 @@ class SearchWebView(
                 triggerPeek(directUrl)
                 return@Runnable
             }
-            // Fallback DOM probe for complex SPA links (e.g. cards with nested spans/divs)
-            val cssX = x / density
-            val cssY = y / density
+            // Fallback DOM probe for complex SPA links (account for page zoom scale).
+            val scale = currentZoomScale.coerceAtLeast(0.5f)
+            val cssX = x / scale
+            val cssY = y / scale
             val probe = "(function(x,y){var e=document.elementFromPoint(x,y);var a=e&&e.closest&&e.closest('a[href]');return a&&/^https?:/.test(a.href)?a.href:null;})($cssX,$cssY)"
             evaluateJavascript(probe) { res ->
                 val cleaned = res?.trim()?.removeSurrounding("\"")
@@ -324,11 +426,7 @@ class SearchWebView(
 
     private fun triggerPeek(url: String) {
         longPressTriggered = true
-        // Cancel any pending WebView long-press selection before Peek appears
-        val now = android.os.SystemClock.uptimeMillis()
-        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
-        super.onTouchEvent(cancel)
-        cancel.recycle()
+        cancelWebViewTouch(downX, downY)
         onPeekLink?.invoke(url)
     }
 
@@ -339,9 +437,14 @@ class SearchWebView(
 
     fun teardown() {
         cancelPeekLongPress()
+        scrollIdleRunnable?.let { mainHandler.removeCallbacks(it) }
+        scrollIdleRunnable = null
+        velocityTracker?.recycle()
+        velocityTracker = null
         docStartHandlers.forEach { runCatching { it.remove() } }
         docStartHandlers.clear()
         onScrollEvent = null
+        onScrollReadEdge = null
         onPullProgress = null
         onPullRefresh = null
         onPeekLink = null
@@ -349,8 +452,9 @@ class SearchWebView(
         onSwipeNavigate = null
         stopLoading()
         onPause()
-        pauseTimers()
+        // Never call pauseTimers() — it pauses JS timers process-wide across ALL open WebViews!
         loadUrl("about:blank")
+        (parent as? ViewGroup)?.removeView(this)
         removeAllViews()
         destroy()
     }

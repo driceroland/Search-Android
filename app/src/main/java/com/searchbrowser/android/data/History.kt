@@ -1,11 +1,10 @@
 package com.searchbrowser.android.data
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlin.math.exp
@@ -35,7 +34,8 @@ data class Visit(
  */
 class History {
     private val visits = LinkedHashMap<String, Visit>()
-    private var saveJob: Job? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var saving = false
 
     var revision by mutableIntStateOf(0)
         private set
@@ -164,15 +164,18 @@ class History {
     }
 
     private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = Store.ioScope.launch {
-            delay(1500)
+        if (saving) return
+        saving = true
+        mainHandler.postDelayed({
+            saving = false
             val now = System.currentTimeMillis()
             val snapshot = visits.values
+                .map { it.copy() }
                 .sortedByDescending { frecency(it, now) }
                 .take(1000)
-            val bytes = Store.json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
-            Store.writeAtomic(Store.file("history.json"), bytes)
-        }
+            Store.writeAtomicAsync(Store.file("history.json")) {
+                Store.json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
+            }
+        }, 1500L)
     }
 }

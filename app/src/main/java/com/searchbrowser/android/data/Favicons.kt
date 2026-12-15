@@ -99,7 +99,7 @@ object Favicons {
             val declared = parseProbe(raw)
             val candidates = rank(declared, urlString)
             Store.ioScope.launch {
-                download(candidates, k, keepOnDisk = !isPrivate)
+                download(candidates, k, keepOnDisk = !isPrivate, onIcon = onIcon)
             }
         }
     }
@@ -123,7 +123,12 @@ object Favicons {
         }
     }
 
-    private suspend fun download(candidates: List<String>, key: String, keepOnDisk: Boolean) {
+    private suspend fun download(
+        candidates: List<String>,
+        key: String,
+        keepOnDisk: Boolean,
+        onIcon: ((Bitmap) -> Unit)? = null,
+    ) {
         try {
             for (candidate in candidates) {
                 val bytes = fetchBytes(candidate) ?: continue
@@ -134,6 +139,7 @@ object Favicons {
                     Store.writeAtomic(file(key), squared.second)
                 }
                 withContext(Dispatchers.Main) {
+                    onIcon?.invoke(squared.first)
                     onArrived?.invoke(key, squared.first)
                     revision++
                 }
@@ -154,7 +160,20 @@ object Favicons {
         }
         try {
             if (conn.responseCode !in 200..299) return null
-            val bytes = conn.inputStream.use { it.readBytes() }
+            if (conn.contentLengthLong > 2_000_000L) return null
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            conn.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > 2_000_000) return null
+                    out.write(buf, 0, n)
+                }
+            }
+            val bytes = out.toByteArray()
             if (bytes.size in 61..2_000_000) bytes else null
         } finally {
             conn.disconnect()
@@ -162,7 +181,16 @@ object Favicons {
     }.getOrNull()
 
     private fun squareBitmap(bytes: ByteArray): Pair<Bitmap, ByteArray>? {
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 4096 || bounds.outHeight > 4096) {
+            return null
+        }
+        var sample = 1
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / (sample * 2) >= 192) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         if (decoded.width <= 0 || decoded.height <= 0 || decoded.width > 4096 || decoded.height > 4096) {
             decoded.recycle()
             return null
@@ -209,7 +237,8 @@ object Favicons {
         for (entry in declared) {
             val href = entry.href
             if (!href.startsWith("http://", ignoreCase = true) && !href.startsWith("https://", ignoreCase = true)) continue
-            if (entry.type.contains("svg") || href.lowercase().endsWith(".svg")) continue
+            val pathLower = runCatching { Uri.parse(href).path?.lowercase() }.getOrNull() ?: href.lowercase()
+            if (entry.type.contains("svg") || pathLower.endsWith(".svg")) continue
             val darkOnly = entry.media.contains("prefers-color-scheme") && entry.media.contains("dark")
             var score = 25
             if (entry.rel.contains("apple-touch")) score = 44
