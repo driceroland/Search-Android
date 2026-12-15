@@ -68,7 +68,6 @@ object Dusk {
         val changed = frameIsDark != isDark
         frameIsDark = isDark
         if (changed) {
-            seen.clear()
             revision++
         }
     }
@@ -126,6 +125,8 @@ object Dusk {
     }
 
     const val LET_GO = "window.__officeDusk && window.__officeDusk.update({ on: false });"
+    const val AGAIN = "window.__officeDusk && window.__officeDusk.again();"
+    fun tellFrames(on: Boolean): String = "window.__officeDusk && window.__officeDusk.tellFrames($on);"
 
     private fun configJson(host: String, light: Boolean = false, chosen: Boolean? = null): String {
         val known: Boolean? = if (light) false else seen[host]

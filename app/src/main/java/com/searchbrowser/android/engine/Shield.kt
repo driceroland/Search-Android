@@ -31,16 +31,23 @@ object Shield {
         paused = Store.prefs.getStringSet(KEY_PAUSED, emptySet())?.toSet() ?: emptySet()
     }
 
+    private fun normalizeHost(host: String): String {
+        val h = host.lowercase().trimEnd('.')
+        return if (h.startsWith("www.")) h.removePrefix("www.") else h
+    }
+
     fun isPaused(host: String?): Boolean {
-        val h = host?.lowercase()?.trimEnd('.') ?: return false
-        return paused.any { site ->
+        val h = host?.let(::normalizeHost)?.takeIf { it.isNotEmpty() } ?: return false
+        return paused.any { rawSite ->
+            val site = normalizeHost(rawSite)
             h == site || (site.contains('.') && h.endsWith(".$site"))
         }
     }
 
     fun pause(host: String, off: Boolean) {
-        val h = host.lowercase().trimEnd('.')
-        val next = paused.toMutableSet()
+        val h = normalizeHost(host)
+        if (h.isEmpty()) return
+        val next = paused.map(::normalizeHost).toMutableSet()
         if (off) next.add(h) else next.remove(h)
         paused = next
         Store.prefs.edit().putStringSet(KEY_PAUSED, next).apply()
@@ -109,7 +116,8 @@ object Shield {
     /**
      * Fast O(host labels) check called on background IO threads from shouldInterceptRequest.
      */
-    fun shouldBlock(requestUrl: Uri, pageUrl: Uri?): Boolean {
+    fun shouldBlock(requestUrl: Uri, pageUrl: Uri?, isForMainFrame: Boolean = false): Boolean {
+        if (isForMainFrame) return false
         val reqHost = requestUrl.host ?: return false
         return shouldBlock(
             reqHost = reqHost,
@@ -216,18 +224,33 @@ object Shield {
           if (h === 'independent.co.uk' || h.endsWith('.independent.co.uk') || h === 'the-independent.com' || h.endsWith('.the-independent.com')) css += '\n#billboard-wrapper { display: none !important; }';
           if (h === 'cnn.com' || h.endsWith('.cnn.com')) css += '\n.ad-slot-header__wrapper { display: none !important; }';
           try {
-            var s = new CSSStyleSheet();
+            var s = window.__searchShieldSheet || (window.__searchShieldSheet = new CSSStyleSheet());
             s.replaceSync(css);
-            document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]);
+            if (document.adoptedStyleSheets.indexOf(s) < 0) {
+              document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]);
+            }
           } catch (e) {
-            var el = document.createElement('style');
+            var el = document.getElementById('search-shield-cosmetic') || document.createElement('style');
             el.id = 'search-shield-cosmetic';
             el.textContent = css;
-            (document.head || document.documentElement).appendChild(el);
+            if (!el.parentNode) (document.head || document.documentElement).appendChild(el);
           }
         })();
         """.trimIndent()
     }
+
+    /** Removes live Shield cosmetic CSS immediately when Shield is turned off or paused. */
+    const val COSMETIC_REMOVE_SCRIPT = """
+        (function() {
+          try {
+            if (window.__searchShieldSheet) {
+              window.__searchShieldSheet.replaceSync('');
+            }
+          } catch (e) {}
+          var el = document.getElementById('search-shield-cosmetic');
+          if (el) el.remove();
+        })();
+    """
 
     fun isYouTubeHost(host: String?): Boolean = host != null && youtubeHosts.contains(host.lowercase())
 

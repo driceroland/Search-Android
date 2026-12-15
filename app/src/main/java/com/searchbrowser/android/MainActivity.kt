@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams
 import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,11 +24,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.searchbrowser.android.browser.Browser
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.design.Palette
 import com.searchbrowser.android.design.SearchTheme
+import com.searchbrowser.android.engine.Dusk
 import com.searchbrowser.android.ui.BrowserShell
 
 class MainActivity : AppCompatActivity() {
@@ -36,6 +40,15 @@ class MainActivity : AppCompatActivity() {
         get() = (application as SearchApplication).browser
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingPermCallback: ((Boolean) -> Unit)? = null
+
+    private val runtimePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val cb = pendingPermCallback
+        pendingPermCallback = null
+        cb?.invoke(results.values.all { it })
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -70,13 +83,17 @@ class MainActivity : AppCompatActivity() {
             }
             SearchTheme(look = Prefs.look) {
                 val colors = Palette.current
+                val activeTab = browser.active
+                val isPrivateLocked = browser.locked && activeTab?.isPrivate == true
                 val onPage = !browser.editing && !browser.showingTabs &&
-                    !browser.settings && !browser.showingBookmarks && !browser.showingOthers
-                val edge = browser.active?.edgeColor
-                val bottomEdge = browser.active?.bottomEdgeColor
+                    !browser.settings && !browser.showingBookmarks && !browser.showingOthers &&
+                    !browser.siteSheet && activeTab?.isBlank != true && activeTab?.failure == null &&
+                    !isPrivateLocked
+                val edge = activeTab?.edgeColor
+                val bottomEdge = activeTab?.bottomEdgeColor
                 val statusDarkIcons = when {
                     browser.peek != null -> false
-                    onPage && edge != null -> {
+                    onPage && !browser.holding && edge != null -> {
                         val r = android.graphics.Color.red(edge) / 255f
                         val g = android.graphics.Color.green(edge) / 255f
                         val b = android.graphics.Color.blue(edge) / 255f
@@ -114,11 +131,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
         browser.onRequestBiometricUnlock = { promptBiometricUnlock() }
-        browser.onFullscreenChanged = { entering ->
-            requestedOrientation = if (entering) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        browser.onRequestRuntimePermissions = { perms, callback ->
+            val allGranted = perms.all {
+                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (allGranted) {
+                callback(true)
             } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                pendingPermCallback?.invoke(false)
+                pendingPermCallback = callback
+                runtimePermLauncher.launch(perms)
+            }
+        }
+        browser.onFullscreenChanged = { entering ->
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (entering) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
         browser.onShareUrl = { url, title ->
@@ -167,10 +201,12 @@ class MainActivity : AppCompatActivity() {
         when (intent.action) {
             ACTION_NEW_TAB -> {
                 Prefs.updateWelcomed(true)
+                browser.dismissOverlays()
                 browser.newTab(private = false)
             }
             ACTION_NEW_PRIVATE_TAB -> {
                 Prefs.updateWelcomed(true)
+                browser.dismissOverlays()
                 browser.newTab(private = true)
             }
             Intent.ACTION_VIEW -> {
@@ -204,6 +240,10 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         browser.rest()
+    }
+
+    override fun onStop() {
+        super.onStop()
         browser.lockPrivateIfNeeded()
     }
 
@@ -247,12 +287,12 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Hardware keyboard shortcuts matching Keys.swift (Ctrl or Meta/Command).
+     * Handled in dispatchKeyEvent so focused WebView or BasicTextField does not swallow browser chords.
      */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val mod = event.isCtrlPressed || event.isMetaPressed
-        if (mod) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && (event.isCtrlPressed || event.isMetaPressed)) {
             val shift = event.isShiftPressed
-            when (keyCode) {
+            when (event.keyCode) {
                 KeyEvent.KEYCODE_T -> {
                     if (shift) browser.reopen() else browser.newTab()
                     return true
@@ -285,11 +325,17 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_F -> {
-                    browser.startFind()
-                    return true
+                    if (!browser.showingTabs && !browser.editing && browser.active?.isBlank == false) {
+                        browser.startFind()
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_BACKSLASH -> {
-                    if (shift) { browser.showingTabs = !browser.showingTabs; return true }
+                    if (shift) {
+                        if (!browser.showingTabs) browser.active?.capture(Dusk.frameIsDark)
+                        browser.showingTabs = !browser.showingTabs
+                        return true
+                    }
                 }
                 KeyEvent.KEYCODE_TAB -> {
                     browser.stepTab(if (shift) -1 else 1)
@@ -318,12 +364,14 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
-                    browser.selectTabNumber(keyCode - KeyEvent.KEYCODE_0)
-                    return true
+                    if (!shift) {
+                        browser.selectTabNumber(event.keyCode - KeyEvent.KEYCODE_0)
+                        return true
+                    }
                 }
             }
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     companion object {

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.Palette
+import com.searchbrowser.android.design.tr
 import kotlinx.coroutines.launch
 
 private data class WelcomeStep(
@@ -55,23 +56,23 @@ fun WelcomeScreen(
     val steps = listOf(
         WelcomeStep(
             Icons.Rounded.LinearScale,
-            "One pill",
-            "Tap it to search or type an address. Hold it for the page's menu: back, share, find, reader, hide elements, text size, pin.",
+            tr("One pill"),
+            tr("Tap it to search or type an address. Hold it for the page's menu: back, share, find, text size, pin."),
         ),
         WelcomeStep(
             Icons.Rounded.Swipe,
-            "Slide it",
-            "Sideways to walk from tab to tab, past the last for a new one. Up to see every tab.",
+            tr("Slide it"),
+            tr("Sideways to go from tab to tab, past the last for a new one. Up to see every tab."),
         ),
         WelcomeStep(
             Icons.Rounded.ViewCarousel,
-            "Your tabs",
-            "Swipe a tab left to close it. Hold it to pin, bookmark, or share. Switch between Cards, Large Cards, or List.",
+            tr("Your tabs"),
+            tr("Swipe a tab left to close it. Hold it to pin it, bookmark it, or move it."),
         ),
         WelcomeStep(
             Icons.Rounded.Devices,
-            "Quiet & native",
-            "Ads and trackers are blocked before they load. No account, no telemetry — and optional folder sync compatible with Search on Mac.",
+            tr("Quiet & native"),
+            tr("Zero telemetry, built-in ad & YouTube blocking, smart Dark Pages, and optional folder sync with your other devices."),
         ),
     )
 
@@ -164,7 +165,7 @@ fun WelcomeScreen(
                 },
         ) {
             Text(
-                text = if (pagerState.currentPage < steps.lastIndex) "Next" else "Start browsing",
+                text = tr(if (pagerState.currentPage < steps.lastIndex) "Next" else "Start browsing"),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = colors.ink,

@@ -5,6 +5,8 @@ import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Bookmark
 import com.searchbrowser.android.data.Bookmarks
 import com.searchbrowser.android.data.Engine
+import com.searchbrowser.android.data.FolderSync
+import com.searchbrowser.android.data.PinDef
 import com.searchbrowser.android.data.SitePrefs
 import com.searchbrowser.android.data.SiteSearch
 import com.searchbrowser.android.data.Sites
@@ -162,5 +164,91 @@ class CoreLogicTest {
         assertEquals("Rechercher sur YouTube", Strings.tr("Search %s", "YouTube", locale = fr))
         assertEquals("Bloquer pubs et traqueurs", Strings.tr("Block ads and trackers", locale = fr))
         assertEquals("Sombre", Strings.tr("Dark", locale = fr))
+        assertEquals("Comme l'appareil", Strings.tr("Same as device", locale = fr))
+        assertEquals("Comme le téléphone", Strings.tr("Same as phone", locale = fr))
+        assertEquals(
+            "Adresse des suggestions (facultatif)",
+            Strings.tr("Suggestions address (optional)", locale = fr),
+        )
+        assertEquals(
+            "Pas de suggestions tant que le moteur personnalisé n'a pas d'adresse de suggestions https.",
+            Strings.tr("No suggestions until the custom engine has an https suggestions address.", locale = fr),
+        )
+    }
+
+    @Test
+    fun customEngineSuggestionsAndWrittenNormalizationMatchIos() {
+        assertEquals("https://kagi.com/api/autosuggest?q=%s", Engine.written("kagi.com/api/autosuggest?q={searchTerms}"))
+        assertEquals("https://example.com/s?q=%s", Engine.written("  https://example.com/s?q=%s  "))
+        assertTrue(Engine.suggestionAccepts("https://example.com/suggest?q=%s"))
+        assertTrue(Engine.suggestionAccepts("example.com/suggest?q={searchTerms}"))
+        assertFalse(Engine.suggestionAccepts("http://example.com/suggest?q=%s"))
+        assertFalse(Engine.suggestionAccepts("https://example.com/suggest"))
+        assertFalse(Engine.suggestionAccepts(""))
+
+        assertEquals(
+            "https://example.com/suggest?q=hello%20world",
+            Engine.CUSTOM.suggestionsUrl("hello world", custom = "example.com/suggest?q={searchTerms}"),
+        )
+        assertNull(Engine.CUSTOM.suggestionsUrl("hello", custom = ""))
+        assertNull(Engine.CUSTOM.suggestionsUrl("hello", custom = "http://insecure.example/s?q=%s"))
+
+        // RFC 3986 encoding preserves ~ and encodes *
+        assertEquals("a~b%2Ac", Engine.encodeQuery("a~b*c"))
+    }
+
+    @Test
+    fun addressHandlesUnescapedCharsAndStrictIpv4() {
+        assertEquals("example.com", Address.host("https://www.example.com/search?q=a|b&arr[0]=1"))
+        assertEquals("example.com/search", Address.pretty("https://www.example.com/search?q=a|b&arr[0]=1"))
+        assertEquals("a|b", Engine.wordsIn("https://www.google.com/search?q=a|b&x=[1]", ""))
+        assertNull(Address.url("+1.2.3.4"))
+        assertNull(Address.url("-0.0.0.1"))
+        assertEquals("https://1.2.3.4", Address.url("1.2.3.4"))
+    }
+
+    @Test
+    fun syncPreservesMacPinFieldsChunksBookmarksAndCanonicalizes() {
+        val rawPinsJson = """[{"id":"0E4B-1","letter":"M","home":"https://mail.google.com/","title":"Original Title","folder":"FOLDER-1","listed":true,"pair":"https://other.com/"}]"""
+        val rawMap = FolderSync.extractRawPinObjects(rawPinsJson)
+        val mergedJson = FolderSync.mergePinsWithRaw(
+            listOf(PinDef(id = "0e4b-1", letter = "M", home = "https://mail.google.com/", title = "Changed Live Title")),
+            rawMap,
+        )
+        assertTrue(mergedJson.contains(""""folder":"FOLDER-1""""))
+        assertTrue(mergedJson.contains(""""listed":true"""))
+        assertTrue(mergedJson.contains(""""pair":"https://other.com/""""))
+        assertTrue(mergedJson.contains(""""title":"Original Title""""))
+
+        // Chunked big bookmark list splits and merges same-id folders cleanly
+        val bigFolder = Bookmark(
+            id = "FOLDER-BIG",
+            title = "Reading",
+            children = (1..40).map { i ->
+                Bookmark(id = "BM-$i", title = "Article Number $i With Long Title", url = "https://example.com/article/$i")
+            },
+        )
+        val parts = FolderSync.splitBookmarks(listOf(bigFolder), limitBytes = 900)
+        assertTrue(parts.size > 1)
+        val reassembled = FolderSync.mergeBookmarkParts(parts)
+        assertEquals(1, reassembled.size)
+        assertEquals("FOLDER-BIG", reassembled[0].id)
+        assertEquals(40, reassembled[0].children?.size)
+
+        // Canonical JSON sorting eliminates false echoes
+        assertEquals(
+            FolderSync.canonicalJson("""{"b":1,"a":{"y":2,"x":3}}"""),
+            FolderSync.canonicalJson("""{"a":{"x":3,"y":2},"b":1}"""),
+        )
+
+        // Case-insensitive pin union deduplicates Mac uppercase UUIDs against lowercase
+        val union = FolderSync.unionPins(
+            theirs = listOf(PinDef(id = "ABC-123", letter = "A", home = "https://a.com", title = "A")),
+            ours = listOf(
+                PinDef(id = "abc-123", letter = "A", home = "https://a.com", title = "A dup"),
+                PinDef(id = "DEF-456", letter = "B", home = "https://b.com", title = "B"),
+            ),
+        )
+        assertEquals(2, union.size)
     }
 }

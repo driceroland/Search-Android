@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,7 +62,7 @@ fun ZapBar(
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Undo,
-                contentDescription = "Undo",
+                contentDescription = tr("Undo"),
                 tint = colors.ink.copy(alpha = if (canUndo) 1f else 0.35f),
                 modifier = Modifier.size(20.dp).align(Alignment.Center),
             )
@@ -80,7 +81,7 @@ fun ZapBar(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = zap.label ?: "Tap what to hide",
+                        text = zap.label ?: tr("Tap what to hide"),
                         fontSize = 14.sp,
                         fontWeight = if (zap.label != null) FontWeight.Medium else FontWeight.Normal,
                         color = if (zap.label != null) colors.ink else colors.muted,
@@ -90,8 +91,7 @@ fun ZapBar(
                     zap.note?.let { note ->
                         Text(
                             text = note,
-                            fontSize = 11.sp,
-                            color = colors.muted,
+                            style = TextStyle(fontSize = 11.sp, color = colors.muted, fontFeatureSettings = "tnum"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -107,7 +107,7 @@ fun ZapBar(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CloseFullscreen,
-                            contentDescription = "Narrower",
+                            contentDescription = tr("Narrower"),
                             tint = colors.ink.copy(alpha = if (zap.narrower) 1f else 0.3f),
                             modifier = Modifier.size(16.dp),
                         )
@@ -121,7 +121,7 @@ fun ZapBar(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.OpenInFull,
-                            contentDescription = "Wider",
+                            contentDescription = tr("Wider"),
                             tint = colors.ink.copy(alpha = if (zap.wider) 1f else 0.3f),
                             modifier = Modifier.size(16.dp),
                         )
@@ -156,7 +156,7 @@ fun ZapBar(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Check,
-                contentDescription = "Done",
+                contentDescription = tr("Done"),
                 tint = colors.ink,
                 modifier = Modifier.size(20.dp).align(Alignment.Center),
             )

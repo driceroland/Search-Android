@@ -1291,6 +1291,14 @@ function (config) {
     update: function (next) { config = next; apply(); soon(); },
     // A frame: whether the page around it is darkened now.
     top: function (on) { topOn = on; apply(); soon(); },
+    // Broadcast top darkened state to all child iframes (Android WebView cross-frame sync).
+    tellFrames: function (on) {
+      try {
+        for (var i = 0; i < window.frames.length; i++) {
+          try { window.frames[i].postMessage({ __searchDuskTop: !!on }, '*'); } catch (e) {}
+        }
+      } catch (e) {}
+    },
     // The page moved to another address of its own (history.pushState):
     // what it drew for it is looked at, for a while, as at a load.
     again: function () {
@@ -1308,10 +1316,23 @@ function (config) {
     }
   };
 
+  window.addEventListener('message', function (e) {
+    if (!e || !e.data || typeof e.data !== 'object') return;
+    if (framed && typeof e.data.__searchDuskTop === 'boolean') {
+      window.__officeDusk.top(e.data.__searchDuskTop);
+      window.__officeDusk.tellFrames(e.data.__searchDuskTop);
+    } else if (!framed && e.data.__searchDuskAsk === true && e.source && e.source.postMessage) {
+      try { e.source.postMessage({ __searchDuskTop: !!shown }, '*'); } catch (err) {}
+    }
+  });
+
   // A site known to be light is darkened before anything is drawn; the
   // measuring after only confirms it.
   if (wanted()) apply();
   soon();
   // A frame asks whether its page is darkened, and waits to be told.
-  if (framed) try { window.SearchDuskBridge && window.SearchDuskBridge.postMessage(JSON.stringify({ frame: true })); } catch (e) {}
+  if (framed) {
+    try { window.top && window.top.postMessage({ __searchDuskAsk: true }, '*'); } catch (e) {}
+    try { window.SearchDuskBridge && window.SearchDuskBridge.postMessage(JSON.stringify({ frame: true })); } catch (e) {}
+  }
 }

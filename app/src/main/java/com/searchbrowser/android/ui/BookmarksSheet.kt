@@ -2,6 +2,7 @@ package com.searchbrowser.android.ui
 
 import com.searchbrowser.android.design.tr
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,17 +66,17 @@ fun BookmarksDialog(
     val activeUrl = active?.address
     val canAddCurrent = active != null && activeUrl != null && !active.isPrivate && !Bookmarks.contains(activeUrl)
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(color = colors.ground, modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-            ) {
+    BackHandler {
+        if (path.isNotEmpty()) path.removeAt(path.lastIndex) else onDismiss()
+    }
+
+    Surface(color = colors.ground, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -85,13 +86,13 @@ fun BookmarksDialog(
                 ) {
                     if (path.isNotEmpty()) {
                         IconButton(onClick = { path.removeAt(path.lastIndex) }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = colors.ink)
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Back"), tint = colors.ink)
                         }
                     } else {
                         Spacer(Modifier.size(12.dp))
                     }
                     Text(
-                        text = currentFolder?.title ?: "Bookmarks",
+                        text = currentFolder?.title ?: tr("Bookmarks"),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.ink,
@@ -111,11 +112,13 @@ fun BookmarksDialog(
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 36.dp),
                     ) {
                         Text(
-                            text = if (Prefs.sync) {
-                                "No bookmarks yet. Add the page you're on; bookmarks from your sync folder show here too."
-                            } else {
-                                "No bookmarks yet. Add the page you're on, or turn on folder sync in Settings."
-                            },
+                            text = tr(
+                                if (Prefs.sync) {
+                                    "No bookmarks yet. Add the page you're on; bookmarks from your sync folder show here too."
+                                } else {
+                                    "No bookmarks yet. Add the page you're on, or turn on folder sync in Settings."
+                                },
+                            ),
                             fontSize = 15.sp,
                             color = colors.muted,
                         )
@@ -169,12 +172,12 @@ fun BookmarksDialog(
                                             )
                                         }
                                     }
-                                    IconButton(
-                                        onClick = { Feel.tick(); Bookmarks.remove(node.id) },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, "Remove", tint = colors.muted, modifier = Modifier.size(18.dp))
-                                    }
+                                }
+                                IconButton(
+                                    onClick = { Feel.tick(); Bookmarks.remove(node.id) },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, tr("Remove from Bookmarks"), tint = colors.muted, modifier = Modifier.size(18.dp))
                                 }
                             }
                             Box(Modifier.fillMaxWidth().padding(start = 52.dp).height(0.5.dp).background(colors.hairline))
@@ -203,5 +206,4 @@ fun BookmarksDialog(
                 }
             }
         }
-    }
 }

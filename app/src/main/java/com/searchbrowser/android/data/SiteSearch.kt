@@ -27,7 +27,13 @@ data class SearchSite(
 object SiteSearch {
     private val language: String
         get() {
-            val code = Locale.getDefault().language.lowercase()
+            val raw = Locale.getDefault().language.lowercase()
+            val code = when (raw) {
+                "iw" -> "he"
+                "in" -> "id"
+                "ji" -> "yi"
+                else -> raw
+            }
             return if (code.length in 2..3 && code.all { it.isLetter() }) code else "en"
         }
 

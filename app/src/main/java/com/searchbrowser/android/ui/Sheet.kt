@@ -2,6 +2,7 @@ package com.searchbrowser.android.ui
 
 import com.searchbrowser.android.design.tr
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -60,10 +63,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +79,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -88,6 +94,7 @@ import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.Metrics
 import com.searchbrowser.android.design.Motion
 import com.searchbrowser.android.design.Palette
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -110,12 +117,13 @@ fun TabsSheet(
     val loose = browser.tabs.filter { it.pin == null && it.isPrivate == browser.privateView }
     var dismissDy by remember { mutableFloatStateOf(0f) }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(colors.ground.copy(alpha = (shown * 1.4f).coerceIn(0f, 1f)))
             .graphicsLayer { alpha = shown },
     ) {
+        val pinsMaxHeight = maxOf(150.dp, maxHeight * 0.30f)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -166,6 +174,25 @@ fun TabsSheet(
                         Prefs.tabDeck -> TabDeckMode(browser = browser, loose = loose)
                         else -> TabCardsGridMode(browser = browser, loose = loose)
                     }
+                    if (browser.privateView && browser.locked) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp)
+                                .clip(CircleShape)
+                                .background(colors.wash)
+                                .clickable { browser.onRequestBiometricUnlock?.invoke() }
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = tr("Unlock Private Tabs"),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ink,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -198,8 +225,10 @@ fun TabsSheet(
                         browser = browser,
                         pinned = pinned,
                         side = false,
+                        scrollable = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(max = pinsMaxHeight)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
@@ -237,7 +266,7 @@ private fun TabsHeader(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = "Close All",
+                contentDescription = tr("Close All"),
                 tint = if (looseEmpty) colors.off else colors.ink,
                 modifier = Modifier.size(18.dp).align(Alignment.Center),
             )
@@ -259,7 +288,11 @@ private fun TabsHeader(
                     icon = Icons.Rounded.VisibilityOff,
                     label = tr("Private"),
                     selected = browser.privateView,
-                    onClick = { Feel.tick(); browser.privateView = true },
+                    onClick = {
+                        Feel.tick()
+                        browser.privateView = true
+                        if (browser.locked) browser.askToUnlockIfNeeded()
+                    },
                 )
             }
         }
@@ -277,7 +310,7 @@ private fun TabsHeader(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = "More",
+                    contentDescription = tr("More"),
                     tint = colors.ink,
                     modifier = Modifier.size(20.dp).align(Alignment.Center),
                 )
@@ -285,6 +318,12 @@ private fun TabsHeader(
 
             DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                 val mode = if (!Prefs.tabCards) 2 else if (Prefs.tabDeck) 1 else 0
+                Text(
+                    text = tr("Show Tabs As"),
+                    fontSize = 12.sp,
+                    color = colors.muted,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
                 DropdownMenuItem(
                     text = { Text(tr("Cards")) },
                     leadingIcon = { Icon(Icons.Rounded.GridView, null, modifier = Modifier.size(18.dp)) },
@@ -340,7 +379,7 @@ private fun TabsHeader(
                 )
                 if (browser.roomy) {
                     DropdownMenuItem(
-                        text = { Text(if (Prefs.sidebar) "Hide Sidebar" else "Show Sidebar") },
+                        text = { Text(tr(if (Prefs.sidebar) "Hide Sidebar" else "Show Sidebar")) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ViewSidebar, null, modifier = Modifier.size(18.dp)) },
                         onClick = {
                             moreOpen = false
@@ -412,12 +451,24 @@ private fun TabCardsGridMode(
     browser: Browser,
     loose: List<Tab>,
 ) {
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(browser.showingTabs, browser.privateView) {
+        val activeIdx = loose.indexOfFirst { it.id == browser.activeId }
+        if (activeIdx >= 0) {
+            gridState.scrollToItem(activeIdx)
+        } else {
+            gridState.scrollToItem(0)
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val cols = maxOf(2, ((maxWidth.value - 28f + 12f) / 182f).toInt())
         val cardWidth = ((maxWidth.value - 28f - 12f * (cols - 1)) / cols).coerceAtLeast(110f)
-        val pictureHeight = (cardWidth * 1.25f).dp
+        val aspect = (maxHeight.value / maxWidth.value.coerceAtLeast(1f)).coerceIn(0.75f, 1.3f)
+        val pictureHeight = (cardWidth * aspect).dp
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(cols),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -447,26 +498,45 @@ private fun TabGridCard(
     pictureHeight: Dp,
 ) {
     val colors = Palette.current
-    var shiftX by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val shiftAnim = remember { Animatable(0f) }
+    val closeReachPx = with(density) { 88.dp.toPx() }
+    var crossed by remember { mutableStateOf(false) }
+    var lastDx by remember { mutableFloatStateOf(0f) }
     var menuOpen by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { translationX = shiftX }
+            .graphicsLayer {
+                translationX = shiftAnim.value
+                alpha = (1f + (shiftAnim.value / (closeReachPx * 2.4f)).coerceAtMost(0f)).coerceIn(0.25f, 1f)
+            }
             .pointerInput(tab.id) {
                 detectHorizontalDragGestures(
+                    onDragStart = { crossed = false; lastDx = 0f },
                     onDragEnd = {
-                        if (shiftX < -160f) {
+                        val projected = shiftAnim.value + lastDx * 4f
+                        if (projected < -closeReachPx) {
                             Feel.tick()
                             browser.close(tab)
                         }
-                        shiftX = 0f
+                        scope.launch { shiftAnim.animateTo(0f, Motion.settle) }
                     },
-                    onDragCancel = { shiftX = 0f },
+                    onDragCancel = {
+                        scope.launch { shiftAnim.animateTo(0f, Motion.settle) }
+                    },
                     onHorizontalDrag = { _, dragAmount ->
-                        val next = shiftX + dragAmount
-                        shiftX = if (next < 0f) next else next * 0.15f
+                        lastDx = dragAmount
+                        val next = shiftAnim.value + dragAmount
+                        val clamped = if (next < 0f) next else next * 0.15f
+                        val nowCrossed = clamped < -closeReachPx
+                        if (nowCrossed != crossed) {
+                            crossed = nowCrossed
+                            Feel.cross()
+                        }
+                        scope.launch { shiftAnim.snapTo(clamped) }
                     },
                 )
             },
@@ -522,7 +592,7 @@ private fun TabGridCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close Tab",
+                            contentDescription = tr("Close Tab"),
                             tint = colors.ink.copy(alpha = 0.78f),
                             modifier = Modifier.size(13.dp),
                         )
@@ -546,70 +616,94 @@ private fun TabDeckMode(
     loose: List<Tab>,
 ) {
     val colors = Palette.current
-    val initialPage = loose.indexOfFirst { it.id == browser.activeId }.coerceAtLeast(0)
-    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { loose.size })
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val activeIdx = loose.indexOfFirst { it.id == browser.activeId }.coerceAtLeast(0)
+    val pagerState = rememberPagerState(initialPage = activeIdx, pageCount = { loose.size })
 
-    HorizontalPager(
-        state = pagerState,
-        contentPadding = PaddingValues(horizontal = 56.dp),
-        pageSpacing = 14.dp,
-        modifier = Modifier.fillMaxSize(),
-    ) { index ->
-        val tab = loose[index]
-        val live = tab.id == browser.activeId
-        val hidden = browser.locked && tab.isPrivate
-        var liftY by remember { mutableFloatStateOf(0f) }
-        var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(browser.privateView, browser.activeId, loose.size) {
+        val target = loose.indexOfFirst { it.id == browser.activeId }.coerceIn(0, (loose.size - 1).coerceAtLeast(0))
+        if (loose.isNotEmpty() && pagerState.currentPage != target) {
+            pagerState.scrollToPage(target)
+        }
+    }
 
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(vertical = 18.dp)
-                .graphicsLayer {
-                    translationY = liftY
-                    alpha = (1f + (liftY / 700f).coerceAtMost(0f)).coerceIn(0.2f, 1f)
-                }
-                .pointerInput(tab.id) {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            if (liftY < -180f) {
-                                Feel.tick()
-                                browser.close(tab)
-                            }
-                            liftY = 0f
-                        },
-                        onDragCancel = { liftY = 0f },
-                        onVerticalDrag = { _, dragAmount ->
-                            val next = liftY + dragAmount
-                            liftY = if (next < 0f) next else next * 0.1f
-                        },
-                    )
-                },
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val closeReachPx = with(density) { (maxHeight * 0.25f).toPx() }.coerceAtLeast(with(density) { 100.dp.toPx() })
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 56.dp),
+            pageSpacing = 14.dp,
+            modifier = Modifier.fillMaxSize(),
+        ) { index ->
+            val tab = loose[index]
+            val hidden = browser.locked && tab.isPrivate
+            val liftAnim = remember(tab.id) { Animatable(0f) }
+            var crossed by remember(tab.id) { mutableStateOf(false) }
+            var lastDy by remember(tab.id) { mutableFloatStateOf(0f) }
+            var menuOpen by remember(tab.id) { mutableStateOf(false) }
+
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .combinedClickable(
-                        onClick = { Feel.tick(); browser.select(tab) },
-                        onLongClick = { Feel.nudge(); menuOpen = true },
-                    ),
+                    .padding(vertical = 18.dp)
+                    .graphicsLayer {
+                        translationY = liftAnim.value
+                        alpha = (1f + (liftAnim.value / (closeReachPx * 2.5f)).coerceAtMost(0f)).coerceIn(0.2f, 1f)
+                    }
+                    .pointerInput(tab.id) {
+                        detectVerticalDragGestures(
+                            onDragStart = { crossed = false; lastDy = 0f },
+                            onDragEnd = {
+                                val projected = liftAnim.value + lastDy * 4f
+                                if (projected < -closeReachPx) {
+                                    Feel.tick()
+                                    browser.close(tab)
+                                }
+                                scope.launch { liftAnim.animateTo(0f, Motion.settle) }
+                            },
+                            onDragCancel = {
+                                scope.launch { liftAnim.animateTo(0f, Motion.settle) }
+                            },
+                            onVerticalDrag = { _, dragAmount ->
+                                lastDy = dragAmount
+                                val next = liftAnim.value + dragAmount
+                                val clamped = if (next < 0f) next else next * 0.1f
+                                val nowCrossed = clamped < -closeReachPx
+                                if (nowCrossed != crossed) {
+                                    crossed = nowCrossed
+                                    Feel.cross()
+                                }
+                                scope.launch { liftAnim.snapTo(clamped) }
+                            },
+                        )
+                    },
             ) {
-                CardNameRow(tab = tab, live = true, hidden = hidden)
-                Box(
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .shadow(14.dp, RoundedCornerShape(22.dp))
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(colors.ground)
-                        .border(0.75.dp, colors.faint.copy(alpha = 0.35f), RoundedCornerShape(22.dp)),
+                        .fillMaxSize()
+                        .combinedClickable(
+                            onClick = { Feel.tick(); browser.select(tab) },
+                            onLongClick = { Feel.nudge(); menuOpen = true },
+                        ),
                 ) {
-                    CardThumbnail(tab = tab, hidden = hidden)
+                    CardNameRow(tab = tab, live = true, hidden = hidden)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .shadow(14.dp, RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(colors.ground)
+                            .border(0.75.dp, colors.faint.copy(alpha = 0.35f), RoundedCornerShape(22.dp)),
+                    ) {
+                        CardThumbnail(tab = tab, hidden = hidden)
+                    }
                 }
+                TabContextMenu(browser = browser, tab = tab, expanded = menuOpen, onDismiss = { menuOpen = false })
             }
-            TabContextMenu(browser = browser, tab = tab, expanded = menuOpen, onDismiss = { menuOpen = false })
         }
     }
 }
@@ -650,13 +744,17 @@ fun SwipeableTabLine(
     onPick: () -> Unit,
 ) {
     val colors = Palette.current
-    var shiftX by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val shiftAnim = remember(tab.id) { Animatable(0f) }
+    val shiftX = shiftAnim.value
     var draggingReorder by remember { mutableStateOf(false) }
     var reorderAccumY by remember { mutableFloatStateOf(0f) }
     var movedDuringLongPress by remember { mutableStateOf(false) }
+    var crossed by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    val reach = 180f
-    val rowStepPx = 120f
+    val reach = with(density) { 80.dp.toPx() }
+    val rowStepPx = with(density) { (if (side) 42.dp else 48.dp).toPx() }
 
     Box(
         modifier = Modifier
@@ -666,23 +764,35 @@ fun SwipeableTabLine(
                 if (draggingReorder) {
                     scaleX = 1.03f
                     scaleY = 1.03f
+                    translationY = reorderAccumY.coerceIn(-rowStepPx, rowStepPx)
                 }
             }
             .pointerInput(tab.id) {
                 detectHorizontalDragGestures(
+                    onDragStart = { crossed = false },
                     onDragEnd = {
-                        if (shiftX < -reach) {
+                        if (shiftAnim.value < -reach) {
                             Feel.tick()
                             browser.close(tab)
-                        } else if (shiftX > reach) {
+                        } else if (shiftAnim.value > reach) {
                             Feel.nudge()
                             browser.pin(tab)
                         }
-                        shiftX = 0f
+                        scope.launch { shiftAnim.animateTo(0f, Motion.settle) }
                     },
-                    onDragCancel = { shiftX = 0f },
+                    onDragCancel = {
+                        scope.launch { shiftAnim.animateTo(0f, Motion.settle) }
+                    },
                     onHorizontalDrag = { _, dragAmount ->
-                        if (!draggingReorder) shiftX += dragAmount
+                        if (!draggingReorder) {
+                            val next = shiftAnim.value + dragAmount
+                            val nowCrossed = abs(next) > reach
+                            if (nowCrossed != crossed) {
+                                crossed = nowCrossed
+                                Feel.cross()
+                            }
+                            scope.launch { shiftAnim.snapTo(next) }
+                        }
                     },
                 )
             }
@@ -780,7 +890,7 @@ fun SwipeableTabLine(
                 }
             }
             Text(
-                text = if (hidden) "Private tab" else tab.label,
+                text = if (hidden) tr("Private tab") else tab.label,
                 fontSize = 15.sp,
                 color = if (live) colors.ink else colors.muted,
                 maxLines = 1,
@@ -834,6 +944,7 @@ fun PinnedRows(
     browser: Browser,
     pinned: List<Tab>,
     side: Boolean,
+    scrollable: Boolean = !side,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.current
@@ -841,7 +952,7 @@ fun PinnedRows(
 
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier.verticalScroll(rememberScrollState()),
+        modifier = if (scrollable) modifier.verticalScroll(rememberScrollState()) else modifier,
     ) {
         rows.forEach { row ->
             Row(
@@ -1021,7 +1132,7 @@ private fun CardNameRow(tab: Tab, live: Boolean, hidden: Boolean) {
             Icon(Icons.Rounded.VisibilityOff, null, tint = colors.muted, modifier = Modifier.size(11.dp))
         }
         Text(
-            text = if (hidden) "Private tab" else tab.label,
+            text = if (hidden) tr("Private tab") else tab.label,
             fontSize = 12.5.sp,
             fontWeight = if (live) FontWeight.SemiBold else FontWeight.Normal,
             color = if (live) colors.ink else colors.muted,

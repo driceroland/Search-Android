@@ -28,7 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -214,4 +216,24 @@ fun overPaperColor(muted: Boolean = false): Color {
     } else {
         if (muted) colors.muted else colors.ink
     }
+}
+
+@Composable
+fun overPaperShadow(): Shadow? {
+    return if (LocalPapered.current) {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.45f),
+            offset = Offset(0f, 2f),
+            blurRadius = 8f,
+        )
+    } else {
+        null
+    }
+}
+
+fun middleTruncate(text: String, maxChars: Int = 34): String {
+    if (text.length <= maxChars || maxChars < 7) return text
+    val head = (maxChars - 1) / 2
+    val tail = maxChars - 1 - head
+    return text.take(head) + "…" + text.takeLast(tail)
 }
