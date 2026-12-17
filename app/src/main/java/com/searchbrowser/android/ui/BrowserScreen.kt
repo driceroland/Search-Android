@@ -1,5 +1,10 @@
 package com.searchbrowser.android.ui
 
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import com.searchbrowser.android.design.tr
 
 import android.view.ViewGroup
@@ -71,6 +76,7 @@ import com.searchbrowser.android.design.Metrics
 import com.searchbrowser.android.design.Motion
 import com.searchbrowser.android.design.Palette
 import com.searchbrowser.android.engine.Dusk
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -518,6 +524,8 @@ private fun BrowserContent(
             )
         }
 
+        LateKeyboard(browser)
+
         // 9. Lifted Address Field + Start Page + Wallpaper
         AnimatedVisibility(
             visible = browser.editing,
@@ -685,6 +693,29 @@ private fun LockedOverlay(browser: Browser) {
                     color = colors.ink,
                 )
             }
+        }
+    }
+}
+
+/**
+ * A keyboard still starting when the field closed can come up afterwards with nothing to type in:
+ * Android 11 remembers that it was asked for, not that it was put away. Sent back when it does,
+ * and only when nothing here, on the page or in a dialog takes text.
+ */
+@Composable
+private fun LateKeyboard(browser: Browser) {
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(browser.editing) {
+        if (browser.editing) return@LaunchedEffect
+        val keyboards = view.context.getSystemService(InputMethodManager::class.java) ?: return@LaunchedEffect
+        snapshotFlow { ime.getBottom(density) }.filter { it > 0 }.collect {
+            if (keyboards.isAcceptingText) return@collect
+            // The request itself too, or it comes back with the next change on screen.
+            keyboards.hideSoftInputFromWindow(view.windowToken, 0)
+            keyboard?.hide()
         }
     }
 }
