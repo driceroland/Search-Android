@@ -12,11 +12,13 @@ data class SearchSite(
 
     fun url(words: String): String? = Engine.url(words, template)
 
+    /** The site's front page; for a section like google.com/maps, that section's page. */
     val home: String
         get() {
             val first = host.substringBefore('/')
+            val path = host.substring(first.length)
             val prefixed = if (first.count { it == '.' } == 1) "www.$first" else first
-            return "https://$prefixed"
+            return "https://$prefixed$path"
         }
 }
 
@@ -27,7 +29,13 @@ data class SearchSite(
 object SiteSearch {
     private val language: String
         get() {
-            val code = Locale.getDefault().language.lowercase()
+            val raw = Locale.getDefault().language.lowercase()
+            val code = when (raw) {
+                "iw" -> "he"
+                "in" -> "id"
+                "ji" -> "yi"
+                else -> raw
+            }
             return if (code.length in 2..3 && code.all { it.isLetter() }) code else "en"
         }
 

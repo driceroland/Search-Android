@@ -1,0 +1,1 @@
+A small, fast, quiet browser. One pill at the bottom, and the page.

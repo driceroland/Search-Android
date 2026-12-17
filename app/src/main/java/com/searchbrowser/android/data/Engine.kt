@@ -44,7 +44,15 @@ enum class Engine(val rawValue: String, val title: String) {
         return bareHost(custom) ?: STANDARD.title
     }
 
-    fun suggestionsUrl(words: String): String? {
+    /**
+     * Where the engine's suggestions come from, for the words so far. None for a
+     * custom engine unless it has a suggestions address (Settings), as on iOS.
+     */
+    fun suggestionsUrl(words: String, custom: String = ""): String? {
+        if (this == CUSTOM) {
+            if (!suggestionAccepts(custom)) return null
+            return url(words, written(custom))
+        }
         val q = encodeQuery(words)
         val base = when (this) {
             GOOGLE -> "https://suggestqueries.google.com/complete/search?client=firefox&q="
@@ -66,10 +74,43 @@ enum class Engine(val rawValue: String, val title: String) {
 
         fun fromRaw(raw: String?): Engine = entries.firstOrNull { it.rawValue == raw } ?: STANDARD
 
-        fun encodeQuery(text: String): String =
-            URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+        /** Exact RFC 3986 unreserved percent-encoding matching Engine.swift. */
+        fun encodeQuery(text: String): String {
+            val sb = StringBuilder(text.length * 2)
+            for (b in text.toByteArray(Charsets.UTF_8)) {
+                val c = b.toInt() and 0xFF
+                val unreserved = (c in 'A'.code..'Z'.code) ||
+                    (c in 'a'.code..'z'.code) ||
+                    (c in '0'.code..'9'.code) ||
+                    c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code
+                if (unreserved) {
+                    sb.append(c.toChar())
+                } else {
+                    sb.append('%')
+                    sb.append("0123456789ABCDEF"[c ushr 4])
+                    sb.append("0123456789ABCDEF"[c and 0x0F])
+                }
+            }
+            return sb.toString()
+        }
 
         fun accepts(template: String): Boolean = hostOf(template) != null
+
+        /**
+         * A custom address as people bring it: copied from another browser with
+         * {searchTerms} where the words go, or typed without its https://.
+         */
+        fun written(template: String): String {
+            var text = template.trim().replace("{searchTerms}", "%s")
+            if (text.isNotEmpty() && !text.contains("://")) text = "https://$text"
+            return text
+        }
+
+        /** Whether a custom engine's suggestions address can be asked: https, with %s where the words go. */
+        fun suggestionAccepts(template: String): Boolean {
+            val w = written(template)
+            return w.lowercase().startsWith("https://") && accepts(w)
+        }
 
         fun bareHost(template: String): String? {
             val h = hostOf(template) ?: return null
@@ -91,8 +132,9 @@ enum class Engine(val rawValue: String, val title: String) {
         fun url(text: String, template: String): String? {
             val words = text.trim()
             if (words.isEmpty()) return null
-            val escaped = encodeQuery(words)
             val base = template.replace("%s", MARK)
+            if (runCatching { URI(base) }.getOrNull() == null) return null
+            val escaped = encodeQuery(words)
             return base.replace(MARK, escaped)
         }
 
@@ -101,21 +143,21 @@ enum class Engine(val rawValue: String, val title: String) {
          * lets you edit your query directly instead of a long Google/DDG URL.
          */
         fun wordsIn(urlString: String, custom: String): String? {
-            val uri = runCatching { URI(urlString) }.getOrNull() ?: return null
-            val host = uri.host?.let(::bare) ?: return null
-            val path = uri.path ?: ""
-            val queryParams = parseQuery(uri.rawQuery)
+            val parsed = Address.parseLenient(urlString) ?: return null
+            val host = parsed.host?.let(::bare) ?: return null
+            val path = parsed.path
+            val queryParams = parseQuery(parsed.rawQuery)
 
             for (engine in entries) {
-                val shape = runCatching { URI(engine.template(custom).replace("%s", "WORDS")) }.getOrNull()
+                val shape = Address.parseLenient(engine.template(custom).replace("%s", "WORDS"))
                     ?: continue
                 val engineHost = shape.host?.let(::bare) ?: continue
                 val shapeParams = parseQuery(shape.rawQuery)
                 val key = shapeParams.entries.firstOrNull { it.value == "WORDS" }?.key ?: continue
                 val sameSite = host == engineHost || (engineHost == "google.com" && host.startsWith("google."))
-                if (!sameSite || path != (shape.path ?: "")) continue
-                val words = queryParams[key]?.trim()
-                if (!words.isNullOrEmpty()) return words
+                if (!sameSite || path != shape.path) continue
+                val words = queryParams[key]
+                if (!words.isNullOrBlank()) return words
             }
             return null
         }
@@ -127,6 +169,7 @@ enum class Engine(val rawValue: String, val title: String) {
                 val eq = pair.indexOf('=')
                 if (eq <= 0) continue
                 val k = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrDefault(pair.substring(0, eq))
+                if (out.containsKey(k)) continue
                 val v = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
                 out[k] = v
             }

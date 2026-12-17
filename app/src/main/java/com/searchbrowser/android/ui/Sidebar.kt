@@ -79,8 +79,11 @@ fun BrowserSidebar(
                 Spacer(Modifier.weight(1f))
                 SidebarIconButton(
                     icon = if (browser.privateView) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                    label = if (browser.privateView) "Tabs" else "Private",
-                    onClick = { browser.privateView = !browser.privateView },
+                    label = tr(if (browser.privateView) "Tabs" else "Private"),
+                    onClick = {
+                        browser.privateView = !browser.privateView
+                        if (browser.privateView && browser.locked) browser.askToUnlockIfNeeded()
+                    },
                 )
             }
 
@@ -98,6 +101,7 @@ fun BrowserSidebar(
                             browser = browser,
                             pinned = pinned,
                             side = true,
+                            scrollable = false,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp, bottom = 10.dp),
@@ -138,7 +142,7 @@ fun BrowserSidebar(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = if (browser.privateView) "New private tab" else "New tab",
+                            text = tr(if (browser.privateView) "New private tab" else "New tab"),
                             fontSize = 15.sp,
                             color = colors.muted,
                         )

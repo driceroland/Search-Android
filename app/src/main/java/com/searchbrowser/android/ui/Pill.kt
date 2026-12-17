@@ -2,8 +2,13 @@ package com.searchbrowser.android.ui
 
 import com.searchbrowser.android.design.tr
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,7 +38,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ViewSidebar
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
@@ -60,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +77,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +96,7 @@ import com.searchbrowser.android.design.Metrics
 import com.searchbrowser.android.design.Motion
 import com.searchbrowser.android.design.Palette
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class PillDragAxis { NONE, WALK, LIFT, IGNORED }
 
@@ -107,6 +120,8 @@ fun PillBar(
     closedTabs: List<SessionEntry>,
     heading: String?,
     overTabs: Boolean,
+    morph: Float = if (overTabs) 1f else 0f,
+    interactive: Boolean = true,
     newPrivate: Boolean,
     hasOtherDevices: Boolean,
     onTapAddress: () -> Unit,
@@ -126,20 +141,27 @@ fun PillBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.current
-    val f = if (overTabs) 0f else chrome.fold
+    val f = (if (overTabs) 0f else chrome.fold) * (1f - morph)
     val tucked = f > 0.5f
-    val hideAll = Prefs.hideBar && !overTabs
+    val hideAll = Prefs.hideBar && !overTabs && morph < 0.05f
+    val gone = if (hideAll) f else 0f
 
     val height by animateDpAsState(
         targetValue = Metrics.pill - (Metrics.pill - Metrics.pillFolded) * f,
         animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 440f),
         label = "pillHeight",
     )
+    val hideAlpha by animateFloatAsState(
+        targetValue = (1f - gone).coerceIn(0f, 1f),
+        animationSpec = Motion.settle,
+        label = "pillHideAlpha",
+    )
     val slideOutY by animateFloatAsState(
-        targetValue = if (hideAll && tucked) 140f else 0f,
+        targetValue = 72f * gone,
         animationSpec = Motion.settle,
         label = "pillHideY",
     )
+    val canInteract = interactive && gone < 0.9f
 
     var axis by remember { mutableStateOf(PillDragAxis.NONE) }
     var totalDx by remember { mutableFloatStateOf(0f) }
@@ -148,8 +170,9 @@ fun PillBar(
     var lastDy by remember { mutableFloatStateOf(0f) }
 
     val otherKindPrivate = if (overTabs) !newPrivate else !tab.isPrivate
-    val showReload = Prefs.reloadButton && !tab.isBlank && heading == null && !overTabs && !tucked
-    val showFire = Prefs.fireButton && heading == null && !overTabs && !tucked
+    val sideButtonAlpha = (1f - f * 2f).coerceIn(0f, 1f) * (1f - morph * 2f).coerceIn(0f, 1f)
+    val showReload = Prefs.reloadButton && !tab.isBlank && heading == null && sideButtonAlpha > 0.02f
+    val showFire = Prefs.fireButton && heading == null && sideButtonAlpha > 0.02f
     var newTabMenuOpen by remember { mutableStateOf(false) }
     var tabsMenuOpen by remember { mutableStateOf(false) }
 
@@ -158,11 +181,20 @@ fun PillBar(
             .fillMaxWidth()
             .graphicsLayer {
                 translationY = slideOutY
-                alpha = if (hideAll && tucked) 0f else 1f
+                alpha = hideAlpha
             }
             .padding(horizontal = 16.dp)
             .padding(bottom = (8f - 4f * f).dp)
-            .height(Metrics.pill),
+            .height(Metrics.pill)
+            .then(
+                if (tucked && canInteract) {
+                    Modifier.clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = { chrome.unfold() },
+                    )
+                } else Modifier,
+            ),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Row(
@@ -170,9 +202,9 @@ fun PillBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            // Left button: Back (on page, long-press -> Back history) / Bookmarks (over Tabs)
+            // Left button: Back (on page, long-press -> Back history) morphs smoothly into Bookmarks (over Tabs)
             if (!tucked) {
-                val backEnabled = overTabs || tab.canGoBack
+                val backAlpha = if (tab.canGoBack) 1f else (0.35f + 0.65f * morph)
                 var pillBackHistoryOpen by remember { mutableStateOf(false) }
                 Box {
                     GlassSurface(
@@ -187,6 +219,7 @@ fun PillBar(
                                 translationX = -24f * f
                             }
                             .combinedClickable(
+                                enabled = canInteract,
                                 onClick = {
                                     if (overTabs) {
                                         Feel.tick()
@@ -204,14 +237,40 @@ fun PillBar(
                                 },
                             ),
                     ) {
-                        Icon(
-                            imageVector = if (overTabs) Icons.AutoMirrored.Rounded.MenuBook else Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = if (overTabs) "Bookmarks" else "Back",
-                            tint = colors.ink.copy(alpha = if (backEnabled) 1f else 0.35f),
-                            modifier = Modifier
-                                .size(if (overTabs) 20.dp else 24.dp)
-                                .align(Alignment.Center),
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            // Leaving: Back chevron
+                            if (morph < 0.99f) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = if (morph <= 0.5f) tr("Back") else null,
+                                    tint = colors.ink.copy(alpha = backAlpha),
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .graphicsLayer {
+                                            alpha = (1f - morph * 1.6f).coerceIn(0f, 1f)
+                                            val s = 1f - 0.3f * morph
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                )
+                            }
+                            // Arriving: Bookmarks
+                            if (morph > 0.01f) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = if (morph > 0.5f) tr("Bookmarks") else null,
+                                    tint = colors.ink,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer {
+                                            alpha = ((morph - 0.25f) * 1.6f).coerceIn(0f, 1f)
+                                            val s = 0.7f + 0.3f * morph
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                )
+                            }
+                        }
                     }
                     DropdownMenu(
                         expanded = pillBackHistoryOpen,
@@ -234,13 +293,19 @@ fun PillBar(
             }
 
             // Center Pill Capsule
+            // The drag handler outlives recompositions, so it reads the latest callbacks through these.
+            val currentWalk by rememberUpdatedState(onWalk)
+            val currentWalked by rememberUpdatedState(onWalked)
+            val currentLift by rememberUpdatedState(onLift)
+            val currentLifted by rememberUpdatedState(onLifted)
             Box(modifier = Modifier.weight(1f)) {
                 GlassSurface(
                     shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(height)
-                        .pointerInput(overTabs, tucked) {
+                        .pointerInput(overTabs, tucked, canInteract) {
+                            if (!canInteract) return@pointerInput
                             detectDragGestures(
                                 onDragStart = {
                                     axis = PillDragAxis.NONE
@@ -252,16 +317,16 @@ fun PillBar(
                                 },
                                 onDragEnd = {
                                     when (axis) {
-                                        PillDragAxis.WALK -> onWalked(totalDx, lastDx * 30f)
-                                        PillDragAxis.LIFT -> onLifted(totalDy, lastDy * 30f)
+                                        PillDragAxis.WALK -> currentWalked(totalDx, lastDx * 30f)
+                                        PillDragAxis.LIFT -> currentLifted(totalDy, lastDy * 30f)
                                         else -> Unit
                                     }
                                     axis = PillDragAxis.NONE
                                 },
                                 onDragCancel = {
                                     when (axis) {
-                                        PillDragAxis.WALK -> onWalked(0f, 0f)
-                                        PillDragAxis.LIFT -> onLifted(0f, 0f)
+                                        PillDragAxis.WALK -> currentWalked(0f, 0f)
+                                        PillDragAxis.LIFT -> currentLifted(0f, 0f)
                                         else -> Unit
                                     }
                                     axis = PillDragAxis.NONE
@@ -285,11 +350,11 @@ fun PillBar(
                                     when (axis) {
                                         PillDragAxis.WALK -> {
                                             change.consume()
-                                            onWalk(totalDx)
+                                            currentWalk(totalDx)
                                         }
                                         PillDragAxis.LIFT -> {
                                             change.consume()
-                                            onLift(totalDy)
+                                            currentLift(totalDy)
                                         }
                                         else -> Unit
                                     }
@@ -297,6 +362,7 @@ fun PillBar(
                             )
                         }
                         .combinedClickable(
+                            enabled = canInteract,
                             onClick = {
                                 if (overTabs) {
                                     Feel.tick()
@@ -327,27 +393,35 @@ fun PillBar(
                                 .align(Alignment.CenterStart)
                                 .padding(start = 6.dp)
                                 .size(36.dp)
+                                .graphicsLayer { alpha = sideButtonAlpha }
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(enabled = canInteract && sideButtonAlpha > 0.3f) {
                                     Feel.tick()
                                     onFire()
                                 },
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LocalFireDepartment,
-                                contentDescription = "Fire button",
+                                contentDescription = tr("Fire button"),
                                 tint = colors.muted,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                     }
 
-                    // Center label: either New Tab (over Tabs) or site host / private / loading
-                    if (overTabs) {
+                    // Center label: smoothly hands over between site host and New Tab over Tabs
+                    if (morph > 0.01f) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.align(Alignment.Center),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer {
+                                    alpha = ((morph - 0.2f) * 1.5f).coerceIn(0f, 1f)
+                                    val s = 0.88f + 0.12f * morph
+                                    scaleX = s
+                                    scaleY = s
+                                },
                         ) {
                             Icon(
                                 imageVector = if (newPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Add,
@@ -363,46 +437,66 @@ fun PillBar(
                                 maxLines = 1,
                             )
                         }
-                    } else {
+                    }
+                    if (morph < 0.99f) {
                         val sidePad = if (showReload || showFire) 42.dp else 14.dp
+                        val leadAlpha = (1f - f * 2f).coerceIn(0f, 1f)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .padding(horizontal = sidePad),
+                                .padding(horizontal = sidePad)
+                                .graphicsLayer {
+                                    alpha = (1f - morph * 1.6f).coerceIn(0f, 1f)
+                                    val s = 1f - 0.12f * morph
+                                    scaleX = s
+                                    scaleY = s
+                                },
                         ) {
-                            if (!tucked && heading == null && tab.isPrivate) {
+                            if (leadAlpha > 0.02f && heading == null && tab.isPrivate) {
                                 Icon(
                                     imageVector = Icons.Rounded.VisibilityOff,
-                                    contentDescription = "Private",
+                                    contentDescription = tr("Private"),
                                     tint = colors.muted,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .graphicsLayer { alpha = leadAlpha },
                                 )
                             }
-                            if (!tucked && heading == null && !tab.isBlank) {
-                                if (tab.loading) {
-                                    LoadingRing(size = 13.dp)
-                                } else {
-                                    SiteMark(icon = tab.icon, letter = tab.letter, size = 16.dp)
+                            if (leadAlpha > 0.02f && heading == null && !tab.isBlank) {
+                                Box(modifier = Modifier.graphicsLayer { alpha = leadAlpha }) {
+                                    if (tab.loading) {
+                                        LoadingRing(size = 13.dp)
+                                    } else {
+                                        SiteMark(icon = tab.icon, letter = tab.letter, size = 16.dp)
+                                    }
                                 }
                             }
-                            if (!tucked && heading == null && tab.isInsecureHttp) {
+                            if (leadAlpha > 0.02f && heading == null && tab.isInsecureHttp) {
                                 Text(
                                     text = tr("Not secure"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = colors.muted,
                                     maxLines = 1,
+                                    modifier = Modifier.graphicsLayer { alpha = leadAlpha },
                                 )
                             }
-                            Text(
-                                text = heading ?: tab.short,
-                                fontSize = (15.5f - 3f * f).sp,
-                                color = if (tab.isBlank && heading == null) colors.muted else colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            val displayHost = middleTruncate(heading ?: tab.short, maxChars = 28)
+                            AnimatedContent(
+                                targetState = displayHost,
+                                transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(100)) },
+                                label = "pillHeading",
+                            ) { label ->
+                                Text(
+                                    text = label,
+                                    fontSize = (15.5f - 3f * f).sp,
+                                    color = if (tab.isBlank && heading == null) colors.muted else colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -414,15 +508,16 @@ fun PillBar(
                                 .align(Alignment.CenterEnd)
                                 .padding(end = 6.dp)
                                 .size(36.dp)
+                                .graphicsLayer { alpha = sideButtonAlpha }
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(enabled = canInteract && sideButtonAlpha > 0.3f) {
                                     Feel.tick()
                                     if (tab.loading) tab.stop() else tab.reload()
                                 },
                         ) {
                             Icon(
                                 imageVector = if (tab.loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                                contentDescription = if (tab.loading) "Stop" else "Reload",
+                                contentDescription = tr(if (tab.loading) "Stop" else "Reload"),
                                 tint = colors.muted,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -480,21 +575,25 @@ fun PillBar(
                 }
             }
 
-            // Right button: Tabs (on page, long-press -> New Tab / New Private / Close All) / Other Devices (over Tabs)
-            if (!tucked && (!overTabs || hasOtherDevices)) {
+            // Right button: Tabs (on page) morphs into Other Devices (when available) or scales out over Tabs
+            val showRightButton = !tucked && (hasOtherDevices || morph < 0.62f)
+            if (showRightButton) {
                 Box {
                     GlassSurface(
                         shape = CircleShape,
                         modifier = Modifier
                             .size(Metrics.pill)
                             .graphicsLayer {
-                                val s = 1f - 0.14f * f
+                                val morphShrink = if (hasOtherDevices) 1f else (1f - 0.25f * morph)
+                                val morphAlpha = if (hasOtherDevices) 1f else (1f - morph * 1.6f).coerceIn(0f, 1f)
+                                val s = (1f - 0.14f * f) * morphShrink
                                 scaleX = s
                                 scaleY = s
-                                alpha = (1f - f * 2f).coerceIn(0f, 1f)
+                                alpha = (1f - f * 2f).coerceIn(0f, 1f) * morphAlpha
                                 translationX = 24f * f
                             }
                             .combinedClickable(
+                                enabled = canInteract && (hasOtherDevices || morph < 0.5f),
                                 onClick = {
                                     Feel.tick()
                                     if (overTabs) onOthers() else onTapTabs()
@@ -507,20 +606,35 @@ fun PillBar(
                                 },
                             ),
                     ) {
-                        if (overTabs) {
-                            Icon(
-                                imageVector = Icons.Rounded.Devices,
-                                contentDescription = "Other devices",
-                                tint = colors.ink,
-                                modifier = Modifier.size(20.dp).align(Alignment.Center),
-                            )
-                        } else {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            if (morph < 0.99f) {
                                 Icon(
                                     imageVector = Icons.Rounded.FilterNone,
-                                    contentDescription = "Tabs ($tabCount)",
+                                    contentDescription = if (morph <= 0.5f) "${tr("Tabs")} ($tabCount)" else null,
                                     tint = colors.ink,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer {
+                                            alpha = (1f - morph * 1.6f).coerceIn(0f, 1f)
+                                            val s = 1f - 0.3f * morph
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                )
+                            }
+                            if (hasOtherDevices && morph > 0.01f) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Devices,
+                                    contentDescription = if (morph > 0.5f) tr("Other devices") else null,
+                                    tint = colors.ink,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer {
+                                            alpha = ((morph - 0.25f) * 1.6f).coerceIn(0f, 1f)
+                                            val s = 0.7f + 0.3f * morph
+                                            scaleX = s
+                                            scaleY = s
+                                        },
                                 )
                             }
                         }
@@ -621,7 +735,7 @@ fun HeldMenu(
                     SiteIcon(url = tab.address, size = 28.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = tab.address?.let { Address.host(it) } ?: "New Tab",
+                            text = tab.address?.let { Address.host(it) } ?: tr("New tab"),
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.ink,
@@ -732,9 +846,9 @@ fun HeldMenu(
                     modifier = Modifier.weight(1f),
                 )
                 HeldTile(
-                    icon = Icons.Rounded.PushPin,
+                    icon = if (tab.pin != null) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                     title = tr(if (tab.pin != null) "Unpin" else "Pin"),
-                    enabled = !tab.isBlank,
+                    enabled = !tab.isBlank && !tab.isPrivate,
                     onClick = { Feel.tick(); browser.pin(tab); onDismiss() },
                     modifier = Modifier.weight(1f),
                 )
@@ -767,85 +881,96 @@ fun HeldMenu(
             }
 
             // 3. Page tools card
-            HeldCard {
-                HeldRow(
-                    icon = Icons.AutoMirrored.Rounded.Article,
-                    title = tr(if (tab.reading) "Leave Reader" else "Reader"),
-                    onClick = { Feel.tick(); browser.read(tab); onDismiss() },
-                )
-                if (!tab.isBlank) {
-                    HeldDivider()
-                    HeldRow(
-                        icon = Icons.Rounded.VisibilityOff,
-                        title = tr("Hide Elements"),
-                        onClick = { Feel.tick(); onDismiss(); browser.startZap(tab) },
-                    )
-                    HeldDivider()
-                    // Text size row: A | 100 % | A
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .padding(start = 18.dp, end = 8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FormatSize,
-                            contentDescription = null,
-                            tint = colors.ink,
-                            modifier = Modifier.size(20.dp),
+            val hasTools = !tab.isBlank || hasClipboard || (browser.roomy && !Prefs.sidebar)
+            if (hasTools) {
+                HeldCard {
+                    var needsDivider = false
+                    if (!tab.isBlank) {
+                        HeldRow(
+                            icon = Icons.AutoMirrored.Rounded.Article,
+                            title = tr(if (tab.reading) "Leave Reader" else "Reader"),
+                            onClick = { Feel.tick(); browser.read(tab); onDismiss() },
                         )
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = tr("Text size"),
-                            fontSize = 16.sp,
-                            color = colors.ink,
-                            modifier = Modifier.weight(1f),
+                        HeldDivider()
+                        HeldRow(
+                            icon = Icons.Rounded.VisibilityOff,
+                            title = tr("Hide Elements"),
+                            onClick = { Feel.tick(); onDismiss(); browser.startZap(tab) },
                         )
-                        Box(
-                            contentAlignment = Alignment.Center,
+                        HeldDivider()
+                        // Text size row: A | 100 % | A
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .size(width = 40.dp, height = 44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { Feel.tick(); browser.zoom(tab, -1) },
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .padding(start = 18.dp, end = 8.dp),
                         ) {
-                            Text("A", fontSize = 13.sp, color = colors.ink)
+                            Icon(
+                                imageVector = Icons.Rounded.FormatSize,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = tr("Text size"),
+                                fontSize = 16.sp,
+                                color = colors.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(width = 40.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .semantics { contentDescription = tr("Smaller") }
+                                    .clickable { Feel.tick(); browser.zoom(tab, -1) },
+                            ) {
+                                Text("A", fontSize = 13.sp, color = colors.ink)
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(width = 56.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { Feel.tick(); browser.zoom(tab, 0) },
+                            ) {
+                                Text(
+                                    text = tr("%d %%", (tab.textZoom * 100.0).roundToInt()),
+                                    style = TextStyle(fontSize = 14.sp, color = colors.muted, fontFeatureSettings = "tnum"),
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(width = 40.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .semantics { contentDescription = tr("Larger") }
+                                    .clickable { Feel.tick(); browser.zoom(tab, 1) },
+                            ) {
+                                Text("A", fontSize = 19.sp, color = colors.ink)
+                            }
                         }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(width = 56.dp, height = 44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { Feel.tick(); browser.zoom(tab, 0) },
-                        ) {
-                            Text("${(tab.textZoom * 100).toInt()} %", fontSize = 14.sp, color = colors.muted)
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(width = 40.dp, height = 44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { Feel.tick(); browser.zoom(tab, 1) },
-                        ) {
-                            Text("A", fontSize = 19.sp, color = colors.ink)
-                        }
+                        needsDivider = true
                     }
-                }
-                if (hasClipboard) {
-                    HeldDivider()
-                    HeldRow(
-                        icon = Icons.Rounded.ContentPasteGo,
-                        title = tr("Paste and go"),
-                        onClick = { Feel.tick(); browser.pasteAndGo(); onDismiss() },
-                    )
-                }
-                if (browser.roomy && !Prefs.sidebar) {
-                    HeldDivider()
-                    HeldRow(
-                        icon = Icons.AutoMirrored.Rounded.ViewSidebar,
-                        title = tr("Show Sidebar"),
-                        onClick = { Feel.tick(); Prefs.updateSidebar(true); onDismiss() },
-                    )
+                    if (hasClipboard) {
+                        if (needsDivider) HeldDivider()
+                        HeldRow(
+                            icon = Icons.Rounded.ContentPasteGo,
+                            title = tr("Paste and go"),
+                            onClick = { Feel.tick(); browser.pasteAndGo(); onDismiss() },
+                        )
+                        needsDivider = true
+                    }
+                    if (browser.roomy && !Prefs.sidebar) {
+                        if (needsDivider) HeldDivider()
+                        HeldRow(
+                            icon = Icons.AutoMirrored.Rounded.ViewSidebar,
+                            title = tr("Show Sidebar"),
+                            onClick = { Feel.tick(); Prefs.updateSidebar(true); onDismiss() },
+                        )
+                    }
                 }
             }
 
@@ -858,6 +983,14 @@ fun HeldMenu(
                         onClick = { Feel.tick(); onDismiss(); browser.siteSheet = true },
                     )
                     HeldDivider()
+                    if (!tab.isPrivate) {
+                        HeldRow(
+                            icon = if (tab.hasManifest) Icons.Rounded.InstallMobile else Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                            title = tr(if (tab.hasManifest) "Install App" else "Add to Home Screen"),
+                            onClick = { Feel.tick(); onDismiss(); browser.installer.offer(tab) },
+                        )
+                        HeldDivider()
+                    }
                     HeldRow(
                         icon = Icons.Rounded.Print,
                         title = tr("Print / Save as PDF"),

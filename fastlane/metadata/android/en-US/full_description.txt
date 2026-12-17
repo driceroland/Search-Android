@@ -1,0 +1,28 @@
+Search is a small web browser that keeps out of the way. A page, edge to edge, and one pill at the bottom. No feed, no account, no news you didn't ask for.
+
+ONE PILL
+• Tap it to type an address or search.
+• Drag it sideways to walk through your tabs.
+• Swipe it up to see them all.
+• Hold it for the rest: reader, find on page, text size, share, print.
+
+QUIET PAGES
+• Ads and trackers from known addresses are blocked before they load. Something looks broken? Allow them for that site in two taps.
+• Reader shows just the article.
+• Turn on Dark pages, and sites that only come in white go dark with the rest.
+• Hide anything on a page that gets on your nerves. It stays hidden.
+
+YOURS
+• Pick your search engine: Google, DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant, or your own.
+• Pin the pages you use every day. Install web apps on your home screen.
+• Private tabs with their own cookies, behind your fingerprint if you like.
+• Peek at a link before you open it.
+• Tabs as cards, large cards or a list, and a sidebar on tablets and foldables.
+
+PRIVATE
+Search has no server, no account, no analytics and no ads. Your history, bookmarks and tabs stay on your phone. Turn on sync and your pins and bookmarks go through a folder you choose, shared with Search on your Mac.
+
+SMALL
+It uses the web engine your phone already has and keeps up to date, so the app itself is only a few megabytes.
+
+Search is open source.

@@ -31,7 +31,12 @@ object Prefs {
         private set
     var customEngine by mutableStateOf("")
         private set
-    var customSuggest: String? = null
+    /**
+     * Where a custom engine's suggestions come from: an https address with %s where
+     * the words go. Empty, and it has none. Synced as SharedSettings.suggest.
+     */
+    var customSuggest by mutableStateOf("")
+        private set
     var reloadButton by mutableStateOf(false)
         private set
     var hideBar by mutableStateOf(false)
@@ -76,13 +81,14 @@ object Prefs {
     val searchTemplate: String get() = engine.template(customEngine)
 
     var onSettingsSynced: (() -> Unit)? = null
+    var onSyncToggled: ((Boolean) -> Unit)? = null
 
     fun init() {
         val p = Store.prefs
         look = Look.fromRaw(p.getString("look", null))
         engine = Engine.fromRaw(p.getString("search.engine", null))
         customEngine = p.getString("search.custom", "") ?: ""
-        customSuggest = p.getString("search.custom.suggest", null)
+        customSuggest = p.getString("search.custom.suggest", "") ?: ""
         shield = Shield.enabled
         autoClose = AutoClose.fromRaw(p.getString("tabs.autoclose", null))
         lockPrivate = p.getBoolean("private.lock", true)
@@ -123,9 +129,10 @@ object Prefs {
         onSettingsSynced?.invoke()
     }
 
-    fun updateCustomSuggest(value: String?) {
+    fun updateCustomSuggest(value: String) {
         customSuggest = value
         Store.prefs.edit().putString("search.custom.suggest", value).apply()
+        onSettingsSynced?.invoke()
     }
 
     fun updateReloadButton(value: Boolean) {
@@ -189,8 +196,10 @@ object Prefs {
     }
 
     fun updateSync(value: Boolean) {
+        if (sync == value) return
         sync = value
         Store.prefs.edit().putBoolean("sync", value).apply()
+        onSyncToggled?.invoke(value)
     }
 
     fun updateSyncFolderUri(value: String?) {
@@ -250,7 +259,12 @@ object Prefs {
                 Store.prefs.edit().putString("search.custom", c).apply()
             }
         }
-        settings.suggest?.let { updateCustomSuggest(it) }
+        settings.suggest?.let { s ->
+            if (s != customSuggest) {
+                customSuggest = s
+                Store.prefs.edit().putString("search.custom.suggest", s).apply()
+            }
+        }
         settings.look?.let { raw ->
             val l = Look.entries.firstOrNull { it.rawValue == raw }
             if (l != null && l != look) {

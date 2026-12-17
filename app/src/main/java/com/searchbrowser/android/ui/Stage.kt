@@ -1,10 +1,15 @@
 package com.searchbrowser.android.ui
 
+import androidx.compose.material.icons.rounded.Lock
 import com.searchbrowser.android.design.tr
 
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -26,6 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -37,10 +44,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -48,8 +59,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -73,6 +86,7 @@ import com.searchbrowser.android.engine.SwipeProgress
 fun WebStage(
     webView: SearchWebView?,
     modifier: Modifier = Modifier,
+    covered: Boolean = false,
 ) {
     val colors = Palette.current
     AndroidView(
@@ -85,6 +99,9 @@ fun WebStage(
             }
         },
         update = { container ->
+            // Under the tabs the page is out of sight, so TalkBack shouldn't wander into it either.
+            container.importantForAccessibility =
+                if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             if (webView == null) {
                 if (container.childCount > 0) container.removeAllViews()
                 return@AndroidView
@@ -117,11 +134,26 @@ fun PageView(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.current
-    val bottomBandColor = if (!tab.isBlank && tab.failure == null && tab.bottomEdgeColor != null) {
+    val targetBottomBand = if (!tab.isBlank && tab.failure == null && tab.bottomEdgeColor != null) {
         Color(tab.bottomEdgeColor!!)
     } else {
         colors.ground
     }
+    val bottomBandColor by animateColorAsState(
+        targetValue = targetBottomBand,
+        animationSpec = tween(200),
+        label = "bottomBandColor",
+    )
+    val targetTopBand = if (!tab.isBlank && tab.failure == null && tab.edgeColor != null) {
+        Color(tab.edgeColor!!)
+    } else {
+        colors.ground
+    }
+    val bandColor by animateColorAsState(
+        targetValue = targetTopBand,
+        animationSpec = tween(200),
+        label = "topBandColor",
+    )
     Box(modifier = modifier.fillMaxSize().background(colors.ground)) {
         if (!tab.isBlank) {
             WebStage(
@@ -129,6 +161,7 @@ fun PageView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = topInset, bottom = bottomFoot),
+                covered = browser.showingTabs,
             )
         }
 
@@ -144,11 +177,6 @@ fun PageView(
         }
 
         // Band behind the status bar matching the top edge of the page
-        val bandColor = if (!tab.isBlank && tab.failure == null && tab.edgeColor != null) {
-            Color(tab.edgeColor!!)
-        } else {
-            colors.ground
-        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -159,7 +187,7 @@ fun PageView(
 
         // Waking snapshot overlay to eliminate white flash on restored tabs
         AnimatedVisibility(
-            visible = tab.waking && tab.snapshot != null,
+            visible = tab.waking,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -174,7 +202,7 @@ fun PageView(
                 onRetry = {
                     Feel.tick()
                     tab.failure = null
-                    tab.go(failure.url, browser.appContext) { browser.configureWebView(tab, it) }
+                    browser.navigateTab(tab, failure.url)
                 },
             )
         }
@@ -182,6 +210,11 @@ fun PageView(
         // Pull-to-refresh indicator arrow
         if (tab.pull > 0.02f) {
             val ready = tab.pull >= 1f
+            val pullScale by animateFloatAsState(
+                targetValue = if (ready) 1.12f else 0.8f + 0.2f * tab.pull,
+                animationSpec = tween(140),
+                label = "pullScale",
+            )
             GlassSurface(
                 shape = CircleShape,
                 modifier = Modifier
@@ -190,15 +223,14 @@ fun PageView(
                     .size(38.dp)
                     .graphicsLayer {
                         alpha = (tab.pull * 1.5f).coerceAtMost(1f)
-                        val s = if (ready) 1.12f else 0.8f + 0.2f * tab.pull
-                        scaleX = s
-                        scaleY = s
+                        scaleX = pullScale
+                        scaleY = pullScale
                         rotationZ = tab.pull * 270f
                     },
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Pull to refresh",
+                    contentDescription = tr("Pull to refresh"),
                     tint = colors.ink,
                     modifier = Modifier.size(18.dp).align(Alignment.Center),
                 )
@@ -214,6 +246,7 @@ fun PageView(
 fun TabSnapshotCard(
     tab: Tab?,
     modifier: Modifier = Modifier,
+    hidden: Boolean = false,
 ) {
     val colors = Palette.current
     Box(
@@ -223,7 +256,9 @@ fun TabSnapshotCard(
         contentAlignment = Alignment.Center,
     ) {
         val snap = tab?.snapshot
-        if (snap != null) {
+        if (hidden) {
+            Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.muted, modifier = Modifier.size(28.dp))
+        } else if (snap != null) {
             Image(
                 bitmap = remember(snap) { snap.asImageBitmap() },
                 contentDescription = null,
@@ -233,7 +268,7 @@ fun TabSnapshotCard(
             )
         } else {
             Text(
-                text = tab?.label ?: "New tab",
+                text = tab?.label ?: tr("New tab"),
                 fontSize = 15.sp,
                 color = colors.muted,
                 maxLines = 1,
@@ -274,32 +309,29 @@ fun FailedPage(
                 color = colors.ink,
             )
             Text(
-                text = failure.reason,
+                text = tr(failure.reason),
                 fontSize = 15.sp,
                 color = colors.muted,
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = Address.pretty(failure.url),
+                text = middleTruncate(Address.pretty(failure.url), maxChars = 42),
                 fontSize = 13.sp,
                 color = colors.faint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.wash)
-                    .clickable(onClick = onRetry)
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            GlassSurface(
+                shape = CircleShape,
+                modifier = Modifier.clickable(onClick = onRetry),
             ) {
                 Text(
                     text = tr("Try Again"),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = colors.ink,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                 )
             }
         }
@@ -307,36 +339,95 @@ fun FailedPage(
 }
 
 /**
- * Floating chevron bubble for "Swipe anywhere to go back/forward" matching Swipe.swift.
+ * Floating chevron bubble for "Swipe anywhere to go back/forward" matching Swipe.swift:
+ * slides in from off-screen (-22dp -> +26dp), fills & scales smoothly at threshold,
+ * and animates cleanly forward (on navigate) or back off-screen (on cancel).
  */
 @Composable
 fun SwipeBubbleOverlay(
     progress: SwipeProgress,
 ) {
-    if (!progress.active || progress.fraction <= 0.02f) return
     val colors = Palette.current
-    val ready = progress.fraction >= 1f
+    val density = LocalDensity.current
+    var lastBack by remember { mutableStateOf(progress.isBack) }
+    var lastCommitted by remember { mutableStateOf(false) }
+    if (progress.active) {
+        lastBack = progress.isBack
+        lastCommitted = false
+    } else if (progress.fraction > 1f) {
+        lastBack = progress.isBack
+        lastCommitted = true
+    }
+
+    val visible = progress.active && progress.fraction > 0.02f
+    val ready = progress.active && progress.fraction >= 1f
     val eased = if (progress.fraction <= 1f) progress.fraction else 1f + (progress.fraction - 1f) * 0.15f
+
+    val targetAlpha = when {
+        visible -> (progress.fraction * 2.5f).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val bubbleAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(if (visible) 40 else if (lastCommitted) 260 else 220),
+        label = "swipeAlpha",
+    )
+    val targetOffsetDp = when {
+        visible -> -22f + 48f * eased.coerceAtMost(1.25f)
+        lastCommitted -> 78f
+        else -> -26f
+    }
+    val offsetDp by animateFloatAsState(
+        targetValue = targetOffsetDp,
+        animationSpec = tween(if (visible) 30 else if (lastCommitted) 260 else 220),
+        label = "swipeOffset",
+    )
+    val targetScale = when {
+        visible && ready -> 1.08f
+        visible -> 0.86f + 0.14f * progress.fraction.coerceAtMost(1f)
+        lastCommitted -> 1.12f
+        else -> 0.8f
+    }
+    val scale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = tween(160),
+        label = "swipeScale",
+    )
+    val fillColor by animateColorAsState(
+        targetValue = if (ready || lastCommitted) colors.ink else colors.ground.copy(alpha = 0.94f),
+        animationSpec = tween(160),
+        label = "swipeFill",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (ready || lastCommitted) colors.ground else colors.ink,
+        animationSpec = tween(160),
+        label = "swipeTint",
+    )
+
+    if (bubbleAlpha <= 0.01f && !visible) return
+
     Box(modifier = Modifier.fillMaxSize()) {
+        val dirSign = if (lastBack) 1f else -1f
+        val txPx = with(density) { offsetDp.dp.toPx() } * dirSign
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .align(if (progress.isBack) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = (8f + 22f * eased.coerceAtMost(1.2f)).dp)
+                .align(if (lastBack) Alignment.CenterStart else Alignment.CenterEnd)
                 .size(44.dp)
                 .graphicsLayer {
-                    alpha = (progress.fraction * 2.5f).coerceIn(0f, 1f)
-                    val s = if (ready) 1.08f else 0.86f + 0.14f * progress.fraction.coerceAtMost(1f)
-                    scaleX = s
-                    scaleY = s
+                    translationX = txPx
+                    alpha = bubbleAlpha
+                    scaleX = scale
+                    scaleY = scale
                 }
+                .shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.14f))
                 .clip(CircleShape)
-                .background(if (ready) colors.ink else colors.ground.copy(alpha = 0.9f)),
+                .background(fillColor),
         ) {
             Icon(
-                imageVector = if (progress.isBack) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                imageVector = if (lastBack) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                tint = if (ready) colors.ground else colors.ink,
+                tint = iconTint,
                 modifier = Modifier
                     .size(22.dp)
                     .graphicsLayer { rotationZ = -90f },
@@ -388,6 +479,11 @@ fun FindBar(
                     singleLine = true,
                     textStyle = TextStyle(fontSize = 15.sp, color = colors.ink),
                     cursorBrush = SolidColor(colors.ink),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { Feel.tick(); browser.findNext(true) },
+                        onDone = { Feel.tick(); browser.findNext(true) },
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester),
@@ -395,7 +491,7 @@ fun FindBar(
             }
             if (browser.findQuery.isNotEmpty()) {
                 val countLabel = if (browser.findTotalMatches > 0) {
-                    "${browser.findCurrentMatch} of ${browser.findTotalMatches}"
+                    tr("%d of %d", browser.findCurrentMatch, browser.findTotalMatches)
                 } else {
                     "0"
                 }
@@ -413,7 +509,7 @@ fun FindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Previous",
+                    contentDescription = tr("Previous"),
                     tint = if (browser.findTotalMatches > 0) colors.ink else colors.off,
                 )
             }
@@ -424,7 +520,7 @@ fun FindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Next",
+                    contentDescription = tr("Next"),
                     tint = if (browser.findTotalMatches > 0) colors.ink else colors.off,
                 )
             }
@@ -435,7 +531,7 @@ fun FindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close Find",
+                    contentDescription = tr("Close Find"),
                     tint = colors.ink,
                 )
             }

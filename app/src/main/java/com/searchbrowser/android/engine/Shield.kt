@@ -31,16 +31,23 @@ object Shield {
         paused = Store.prefs.getStringSet(KEY_PAUSED, emptySet())?.toSet() ?: emptySet()
     }
 
+    private fun normalizeHost(host: String): String {
+        val h = host.lowercase().trimEnd('.')
+        return if (h.startsWith("www.")) h.removePrefix("www.") else h
+    }
+
     fun isPaused(host: String?): Boolean {
-        val h = host?.lowercase()?.trimEnd('.') ?: return false
-        return paused.any { site ->
+        val h = host?.let(::normalizeHost)?.takeIf { it.isNotEmpty() } ?: return false
+        return paused.any { rawSite ->
+            val site = normalizeHost(rawSite)
             h == site || (site.contains('.') && h.endsWith(".$site"))
         }
     }
 
     fun pause(host: String, off: Boolean) {
-        val h = host.lowercase().trimEnd('.')
-        val next = paused.toMutableSet()
+        val h = normalizeHost(host)
+        if (h.isEmpty()) return
+        val next = paused.map(::normalizeHost).toMutableSet()
         if (off) next.add(h) else next.remove(h)
         paused = next
         Store.prefs.edit().putStringSet(KEY_PAUSED, next).apply()
@@ -71,10 +78,16 @@ object Shield {
         "/youtubei/v1/player/ad_break", "/pcs/activeview",
     )
 
-    private val youtubeHosts = setOf(
-        "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
-        "youtube-nocookie.com", "www.youtube-nocookie.com",
-    )
+    private val youtubeDomains = setOf("youtube.com", "youtube-nocookie.com")
+
+    val youtubeOrigins = buildSet {
+        for (domain in youtubeDomains) {
+            for (scheme in listOf("https", "http")) {
+                add("$scheme://$domain")
+                add("$scheme://*.$domain")
+            }
+        }
+    }
 
     private val genericSlots = listOf(
         ".adsbygoogle", "ins.adsbygoogle", "[id^=\"google_ads_\"]",
@@ -109,7 +122,8 @@ object Shield {
     /**
      * Fast O(host labels) check called on background IO threads from shouldInterceptRequest.
      */
-    fun shouldBlock(requestUrl: Uri, pageUrl: Uri?): Boolean {
+    fun shouldBlock(requestUrl: Uri, pageUrl: Uri?, isForMainFrame: Boolean = false): Boolean {
+        if (isForMainFrame) return false
         val reqHost = requestUrl.host ?: return false
         return shouldBlock(
             reqHost = reqHost,
@@ -157,12 +171,8 @@ object Shield {
         }
 
         // Third-party unwanted ad & tracker networks
-        val isThirdParty = page == null || registrableSite(host) != registrableSite(page)
-        if (isThirdParty && matchesDomainSet(host, unwantedHosts)) {
-            return true
-        }
-
-        return false
+        if (!matchesDomainSet(host, unwantedHosts)) return false
+        return page == null || registrableSite(host) != registrableSite(page)
     }
 
     fun blockedResponse(): WebResourceResponse = emptyResponse
@@ -201,11 +211,11 @@ object Shield {
     /**
      * Document-start JS that applies Shield cosmetic CSS via adoptedStyleSheets / <style>.
      */
-    fun cosmeticScript(): String {
+    val cosmeticScript: String by lazy {
         val genericJson = org.json.JSONObject.quote(genericSlots.joinToString(", ") + " { display: none !important; }")
         val redditJson = org.json.JSONObject.quote(redditSelectors.joinToString(", ") + " { display: none !important; }")
         val googleJson = org.json.JSONObject.quote(googleAdSelectors.joinToString(", ") + " { display: none !important; }")
-        return """
+        """
         (function() {
           var h = location.hostname.toLowerCase();
           var css = $genericJson;
@@ -216,20 +226,35 @@ object Shield {
           if (h === 'independent.co.uk' || h.endsWith('.independent.co.uk') || h === 'the-independent.com' || h.endsWith('.the-independent.com')) css += '\n#billboard-wrapper { display: none !important; }';
           if (h === 'cnn.com' || h.endsWith('.cnn.com')) css += '\n.ad-slot-header__wrapper { display: none !important; }';
           try {
-            var s = new CSSStyleSheet();
+            var s = window.__searchShieldSheet || (window.__searchShieldSheet = new CSSStyleSheet());
             s.replaceSync(css);
-            document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]);
+            if (document.adoptedStyleSheets.indexOf(s) < 0) {
+              document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]);
+            }
           } catch (e) {
-            var el = document.createElement('style');
+            var el = document.getElementById('search-shield-cosmetic') || document.createElement('style');
             el.id = 'search-shield-cosmetic';
             el.textContent = css;
-            (document.head || document.documentElement).appendChild(el);
+            if (!el.parentNode) (document.head || document.documentElement).appendChild(el);
           }
         })();
         """.trimIndent()
     }
 
-    fun isYouTubeHost(host: String?): Boolean = host != null && youtubeHosts.contains(host.lowercase())
+    /** Removes live Shield cosmetic CSS immediately when Shield is turned off or paused. */
+    const val COSMETIC_REMOVE_SCRIPT = """
+        (function() {
+          try {
+            if (window.__searchShieldSheet) {
+              window.__searchShieldSheet.replaceSync('');
+            }
+          } catch (e) {}
+          var el = document.getElementById('search-shield-cosmetic');
+          if (el) el.remove();
+        })();
+    """
+
+    fun isYouTubeHost(host: String?): Boolean = host != null && matchesDomainSet(host.lowercase(), youtubeDomains)
 
     private fun matchesDomainSet(host: String, set: Set<String>): Boolean {
         if (set.contains(host)) return true

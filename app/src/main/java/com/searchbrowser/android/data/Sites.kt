@@ -32,13 +32,16 @@ data class SitePrefs(
     var camera: Choice? = null,
     var microphone: Choice? = null,
     var veils: List<Veil>? = null,
+    var hidden: List<String>? = null,
 ) {
     val isEmpty: Boolean
-        get() = zoom == null && desktop == null && camera == null && microphone == null && veils.isNullOrEmpty()
+        get() = zoom == null && desktop == null && camera == null && microphone == null &&
+            veils.isNullOrEmpty() && hidden.isNullOrEmpty()
 
-    val allVeils: List<Veil> get() = veils ?: emptyList()
+    val allVeils: List<Veil>
+        get() = veils ?: hidden?.map { Veil(selector = it, label = it) } ?: emptyList()
 
-    fun withVeils(list: List<Veil>): SitePrefs = copy(veils = list.ifEmpty { null })
+    fun withVeils(list: List<Veil>): SitePrefs = copy(veils = list.ifEmpty { null }, hidden = null)
 }
 
 /**
@@ -160,12 +163,37 @@ object Zap {
     fun showsScript(selector: String): String =
         "(function(){try{var e=document.querySelector(${JSONObject.quote(selector)});return !!(e&&e.getClientRects().length);}catch(x){return false;}})()"
 
-    val pickerScript: String = """
+    val pickerScript: String
+        get() {
+            val knownMap = JSONObject(
+                mapOf(
+                    "nav" to tr("Navigation"),
+                    "header" to tr("Header"),
+                    "footer" to tr("Footer"),
+                    "aside" to tr("Sidebar"),
+                    "form" to tr("Form"),
+                    "dialog" to tr("Dialog"),
+                    "video" to tr("Video"),
+                    "img" to tr("Image"),
+                    "button" to tr("Button"),
+                    "iframe" to tr("Embed"),
+                    "figure" to tr("Figure"),
+                    "table" to tr("Table"),
+                )
+            ).toString()
+            val wordsMap = JSONObject(
+                mapOf(
+                    "top" to tr("top"),
+                    "middle" to tr("middle"),
+                    "bottom" to tr("bottom"),
+                )
+            ).toString()
+            return """
         (function () {
           if (window.__searchZap) return;
           $sheetsHelper
-          var known = {nav:'Navigation',header:'Header',footer:'Footer',aside:'Sidebar',form:'Form',dialog:'Dialog',video:'Video',img:'Image',button:'Button',iframe:'Embed',figure:'Figure',table:'Table'};
-          var words = {top:'top',middle:'middle',bottom:'bottom'};
+          var known = $knownMap;
+          var words = $wordsMap;
           var frame = null, target = null, trail = [], live = false, down = null;
 
           function say(m) { try { window.SearchZapBridge && window.SearchZapBridge.postMessage(JSON.stringify(m)); } catch (e) {} }
@@ -337,4 +365,5 @@ object Zap {
           };
         })();
     """.trimIndent()
+        }
 }

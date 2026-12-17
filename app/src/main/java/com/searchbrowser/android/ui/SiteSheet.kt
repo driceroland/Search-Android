@@ -34,15 +34,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +60,8 @@ import com.searchbrowser.android.data.Sites
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.Palette
 import com.searchbrowser.android.engine.Shield
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Per-site settings modal ("This site") matching SiteSheet in Site.swift:
@@ -70,12 +77,19 @@ fun SiteSettingsSheet(
 ) {
     val colors = Palette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val _sitesRev = Sites.revision
+    val _passRev = browser.passingVeilsRevision
     val prefs = remember(tab.address, _sitesRev) { Sites.prefs(tab.address) }
-    val host = tab.address?.let(Address::host) ?: "This site"
+    val host = tab.address?.let(Address::host) ?: tr("This site")
     val hostLower = tab.address?.let(Address::hostOrNull)
     val blocking = Shield.enabled && !Shield.isPaused(hostLower)
-    val veils = browser.veils(tab)
+    val veils = remember(tab.id, tab.address, _sitesRev, _passRev) { browser.veils(tab) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+
+    LaunchedEffect(Unit) {
+        sheetState.expand()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -88,7 +102,7 @@ fun SiteSettingsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheetState,
         containerColor = colors.ground,
         contentColor = colors.ink,
     ) {
@@ -140,19 +154,24 @@ fun SiteSettingsSheet(
                             "A",
                             fontSize = 13.sp,
                             color = colors.ink,
-                            modifier = Modifier.clickable { Feel.tick(); browser.zoom(tab, -1) }.padding(6.dp),
+                            modifier = Modifier
+                                .semantics { contentDescription = tr("Smaller") }
+                                .clickable { Feel.tick(); browser.zoom(tab, -1) }
+                                .padding(6.dp),
                         )
                         Text(
-                            "${(tab.textZoom * 100).toInt()} %",
-                            fontSize = 14.sp,
-                            color = colors.muted,
+                            tr("%d %%", (tab.textZoom * 100.0).roundToInt()),
+                            style = TextStyle(fontSize = 14.sp, color = colors.muted, fontFeatureSettings = "tnum"),
                             modifier = Modifier.clickable { Feel.tick(); browser.zoom(tab, 0) }.padding(6.dp),
                         )
                         Text(
                             "A",
                             fontSize = 19.sp,
                             color = colors.ink,
-                            modifier = Modifier.clickable { Feel.tick(); browser.zoom(tab, 1) }.padding(6.dp),
+                            modifier = Modifier
+                                .semantics { contentDescription = tr("Larger") }
+                                .clickable { Feel.tick(); browser.zoom(tab, 1) }
+                                .padding(6.dp),
                         )
                     }
                 }
@@ -177,7 +196,7 @@ fun SiteSettingsSheet(
             // Hidden elements section
             if (veils.isNotEmpty()) {
                 Text(
-                    text = "HIDDEN ON THIS SITE",
+                    text = tr("Hidden on this site").uppercase(),
                     fontSize = 12.sp,
                     color = colors.muted,
                     modifier = Modifier.padding(start = 12.dp),
@@ -190,12 +209,18 @@ fun SiteSettingsSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { browser.peekVeil(veil, tab) }
+                            .clickable {
+                                val willPeek = browser.peekedVeil != veil.selector
+                                browser.peekVeil(veil, tab)
+                                if (willPeek) {
+                                    scope.launch { sheetState.partialExpand() }
+                                }
+                            }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(veil.label, fontSize = 15.sp, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            veil.note?.let { n ->
+                            veil.note?.takeIf { it.isNotEmpty() }?.let { n ->
                                 Text(n, fontSize = 12.sp, color = colors.muted, maxLines = 1)
                             }
                         }
@@ -241,7 +266,7 @@ fun SiteSettingsSheet(
             }
             if (veils.isNotEmpty()) {
                 Text(
-                    text = "Tap a line to highlight it on the page.",
+                    text = tr("Touch a line to see it on the page."),
                     fontSize = 12.5.sp,
                     color = colors.muted,
                     modifier = Modifier.padding(start = 12.dp),
@@ -286,6 +311,12 @@ fun SiteSettingsSheet(
                     Text(tr("Location"), fontSize = 15.5.sp, color = colors.ink)
                 }
             }
+            Text(
+                text = tr("Android asks before any site gets your location, and you can turn it off for Search altogether in your device's Settings."),
+                fontSize = 12.5.sp,
+                color = colors.muted,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
         }
     }
 }

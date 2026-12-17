@@ -2,6 +2,7 @@ package com.searchbrowser.android.ui
 
 import com.searchbrowser.android.design.tr
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,14 +25,18 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.searchbrowser.android.browser.Browser
 import com.searchbrowser.android.data.Address
+import com.searchbrowser.android.data.Bookmark
 import com.searchbrowser.android.data.Bookmarks
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.design.Feel
@@ -65,17 +71,31 @@ fun BookmarksDialog(
     val activeUrl = active?.address
     val canAddCurrent = active != null && activeUrl != null && !active.isPrivate && !Bookmarks.contains(activeUrl)
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(color = colors.ground, modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-            ) {
+    // A folder takes what it holds with it, on every synced device: asked first.
+    var removing by remember { mutableStateOf<Bookmark?>(null) }
+    removing?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(tr("Remove “%s”?", folder.title)) },
+            text = { Text(tr("The bookmarks in this folder are removed too, and on your synced devices.")) },
+            confirmButton = {
+                TextButton(onClick = { Bookmarks.remove(folder.id); removing = null }) { Text(tr("Remove")) }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text(tr("Cancel")) } },
+        )
+    }
+
+    BackHandler {
+        if (path.isNotEmpty()) path.removeAt(path.lastIndex) else onDismiss()
+    }
+
+    Surface(color = colors.ground, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -85,13 +105,13 @@ fun BookmarksDialog(
                 ) {
                     if (path.isNotEmpty()) {
                         IconButton(onClick = { path.removeAt(path.lastIndex) }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = colors.ink)
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Back"), tint = colors.ink)
                         }
                     } else {
                         Spacer(Modifier.size(12.dp))
                     }
                     Text(
-                        text = currentFolder?.title ?: "Bookmarks",
+                        text = currentFolder?.title ?: tr("Bookmarks"),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.ink,
@@ -111,11 +131,13 @@ fun BookmarksDialog(
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 36.dp),
                     ) {
                         Text(
-                            text = if (Prefs.sync) {
-                                "No bookmarks yet. Add the page you're on; bookmarks from your sync folder show here too."
-                            } else {
-                                "No bookmarks yet. Add the page you're on, or turn on folder sync in Settings."
-                            },
+                            text = tr(
+                                if (Prefs.sync) {
+                                    "No bookmarks yet. Add the page you're on; bookmarks from your sync folder show here too."
+                                } else {
+                                    "No bookmarks yet. Add the page you're on, or turn on folder sync in Settings."
+                                },
+                            ),
                             fontSize = 15.sp,
                             color = colors.muted,
                         )
@@ -154,7 +176,8 @@ fun BookmarksDialog(
                                     SiteIcon(url = node.url, size = 24.dp)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = node.title,
+                                            // One whose name was emptied on a Mac is its icon alone there.
+                                            text = node.title.ifBlank { node.url?.let(Address::pretty).orEmpty() },
                                             fontSize = 15.sp,
                                             color = colors.ink,
                                             maxLines = 1,
@@ -169,12 +192,15 @@ fun BookmarksDialog(
                                             )
                                         }
                                     }
-                                    IconButton(
-                                        onClick = { Feel.tick(); Bookmarks.remove(node.id) },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, "Remove", tint = colors.muted, modifier = Modifier.size(18.dp))
-                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        Feel.tick()
+                                        if (node.children.isNullOrEmpty()) Bookmarks.remove(node.id) else removing = node
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, tr("Remove from Bookmarks"), tint = colors.muted, modifier = Modifier.size(18.dp))
                                 }
                             }
                             Box(Modifier.fillMaxWidth().padding(start = 52.dp).height(0.5.dp).background(colors.hairline))
@@ -203,5 +229,4 @@ fun BookmarksDialog(
                 }
             }
         }
-    }
 }
