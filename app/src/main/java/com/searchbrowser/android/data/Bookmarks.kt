@@ -3,6 +3,7 @@ package com.searchbrowser.android.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.text.SimpleDateFormat
@@ -12,11 +13,11 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * Hierarchical bookmark or folder matching Search's SYNC.md schema.
+ * Hierarchical bookmark or folder in the Mac's own shape.
  */
 @Serializable
 data class Bookmark(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = UUID.randomUUID().toString().uppercase(),
     val title: String,
     val url: String? = null,
     val children: List<Bookmark>? = null,
@@ -26,9 +27,6 @@ data class Bookmark(
 
 object Bookmarks {
     var roots by mutableStateOf<List<Bookmark>>(emptyList())
-        private set
-
-    var emptiedByHand: Boolean = false
         private set
 
     var onChanged: (() -> Unit)? = null
@@ -48,7 +46,6 @@ object Bookmarks {
     fun add(url: String, title: String) {
         val label = title.ifBlank { Address.pretty(url) }
         roots = roots + Bookmark(title = label, url = url)
-        emptiedByHand = false
         changed()
     }
 
@@ -56,13 +53,12 @@ object Bookmarks {
         val clean = title.trim()
         if (clean.isEmpty()) return
         roots = roots + Bookmark(title = clean, url = null, children = emptyList())
-        emptiedByHand = false
         changed()
     }
 
     fun remove(id: String) {
+        findById(id)?.let { gone -> FolderSync.removed(flat(listOf(gone)).map { it.id }) }
         roots = removing(id, roots)
-        if (roots.isEmpty()) emptiedByHand = true
         changed()
     }
 
@@ -73,11 +69,9 @@ object Bookmarks {
 
     fun findById(id: String): Bookmark? = flat(roots).firstOrNull { it.id == id }
 
-    fun adopt(fresh: List<Bookmark>, pushBack: Boolean = false) {
-        if (fresh == roots) {
-            if (pushBack) onChanged?.invoke()
-            return
-        }
+    /** The bookmarks as sync says they now are. */
+    fun adopt(fresh: List<Bookmark>) {
+        if (fresh == roots) return
         val oldIds = flat(roots).map { it.id.uppercase() }.toSet()
         val newIds = flat(fresh).map { it.id.uppercase() }.toSet()
         if ((oldIds - newIds).isNotEmpty()) {
@@ -89,11 +83,14 @@ object Bookmarks {
             Store.writeAtomicAsync(Store.file("bookmarks.before-$stamp.json")) {
                 Store.json.encodeToString(backup).toByteArray(Charsets.UTF_8)
             }
+            // The last few are enough to go back to.
+            Store.ioScope.launch {
+                Store.folder.listFiles { file -> file.name.startsWith("bookmarks.before-") && file.name.endsWith(".json") }
+                    ?.sortedByDescending { it.name }?.drop(10)?.forEach { it.delete() }
+            }
         }
         roots = fresh
-        if (fresh.isNotEmpty()) emptiedByHand = false
         write()
-        if (pushBack) onChanged?.invoke()
     }
 
     private fun changed() {
@@ -117,11 +114,4 @@ object Bookmarks {
             else if (node.children != null) node.copy(children = removing(id, node.children))
             else node
         }
-
-    fun union(theirs: List<Bookmark>, ours: List<Bookmark>): List<Bookmark> {
-        val known = flat(theirs)
-        val ids = known.map { it.id }.toSet()
-        val urls = known.mapNotNull { it.url }.toSet()
-        return theirs + ours.filter { !ids.contains(it.id) && (it.url == null || !urls.contains(it.url)) }
-    }
 }

@@ -195,18 +195,6 @@ class CoreLogicTest {
     }
 
     @Test
-    fun bookmarksUnionDeduplicatesByIdAndUrl() {
-        val a = Bookmark(id = "1", title = "Example", url = "https://example.com")
-        val b = Bookmark(id = "2", title = "Example Dup", url = "https://example.com")
-        val c = Bookmark(id = "3", title = "Kotlin", url = "https://kotlinlang.org")
-        val merged = Bookmarks.union(listOf(a), listOf(b, c))
-        assertEquals(2, merged.size)
-        assertEquals("1", merged[0].id)
-        assertEquals("3", merged[1].id)
-        assertNotNull(merged[1].url)
-    }
-
-    @Test
     fun frenchLocalizationMatchesSearchIos() {
         val fr = Locale.FRENCH
         val en = Locale.ENGLISH
@@ -261,40 +249,7 @@ class CoreLogicTest {
     }
 
     @Test
-    fun syncPreservesMacPinFieldsChunksBookmarksAndCanonicalizes() {
-        val rawPinsJson = """[{"id":"0E4B-1","letter":"M","home":"https://mail.google.com/","title":"Original Title","folder":"FOLDER-1","listed":true,"pair":"https://other.com/"}]"""
-        val rawMap = FolderSync.extractRawPinObjects(rawPinsJson)
-        val mergedJson = FolderSync.mergePinsWithRaw(
-            listOf(PinDef(id = "0e4b-1", letter = "M", home = "https://mail.google.com/", title = "Changed Live Title")),
-            rawMap,
-        )
-        assertTrue(mergedJson.contains(""""folder":"FOLDER-1""""))
-        assertTrue(mergedJson.contains(""""listed":true"""))
-        assertTrue(mergedJson.contains(""""pair":"https://other.com/""""))
-        assertTrue(mergedJson.contains(""""title":"Original Title""""))
-
-        // Chunked big bookmark list splits and merges same-id folders cleanly
-        val bigFolder = Bookmark(
-            id = "FOLDER-BIG",
-            title = "Reading",
-            children = (1..40).map { i ->
-                Bookmark(id = "BM-$i", title = "Article Number $i With Long Title", url = "https://example.com/article/$i")
-            },
-        )
-        val parts = FolderSync.splitBookmarks(listOf(bigFolder), limitBytes = 900)
-        assertTrue(parts.size > 1)
-        val reassembled = FolderSync.mergeBookmarkParts(parts)
-        assertEquals(1, reassembled.size)
-        assertEquals("FOLDER-BIG", reassembled[0].id)
-        assertEquals(40, reassembled[0].children?.size)
-
-        // Canonical JSON sorting eliminates false echoes
-        assertEquals(
-            FolderSync.canonicalJson("""{"b":1,"a":{"y":2,"x":3}}"""),
-            FolderSync.canonicalJson("""{"a":{"x":3,"y":2},"b":1}"""),
-        )
-
-        // Case-insensitive pin union deduplicates Mac uppercase UUIDs against lowercase
+    fun pinUnionIgnoresTheCaseOfIds() {
         val union = FolderSync.unionPins(
             theirs = listOf(PinDef(id = "ABC-123", letter = "A", home = "https://a.com", title = "A")),
             ours = listOf(

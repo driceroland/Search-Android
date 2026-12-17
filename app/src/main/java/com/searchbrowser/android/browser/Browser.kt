@@ -50,6 +50,7 @@ import com.searchbrowser.android.data.Favicons
 import com.searchbrowser.android.data.FolderSync
 import com.searchbrowser.android.data.History
 import com.searchbrowser.android.data.PinDef
+import com.searchbrowser.android.data.SyncHost
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.data.SearchSite
 import com.searchbrowser.android.data.SitePrefs
@@ -125,7 +126,7 @@ data class SitePermissionPrompt(
  * suggestions, Peek, Hide Elements (Zap), Dusk, Shield, Reader, Find in Page,
  * Downloads, Bookmarks, Folder Sync, and Session restoration.
  */
-class Browser(val appContext: Context) {
+class Browser(val appContext: Context) : SyncHost {
 
     val tabs = mutableStateListOf<Tab>()
     var activeId by mutableStateOf<String?>(null)
@@ -218,6 +219,7 @@ class Browser(val appContext: Context) {
                 if (Favicons.key(t.address) == key) t.icon = bmp
             }
         }
+        FolderSync.host = this
         Bookmarks.onChanged = { publishSync() }
         Prefs.onSettingsSynced = { publishSync() }
         Prefs.onSyncToggled = { enabled ->
@@ -617,15 +619,14 @@ class Browser(val appContext: Context) {
     fun pin(tab: Tab) {
         if (tab.isPrivate) return
         if (tab.pin != null) {
+            tab.pinId?.let { FolderSync.removed(listOf(it)) }
             tab.pin = null
             tab.pinId = null
             tab.pinHome = null
             tab.pinName = null
-            if (tabs.none { it.pin != null }) FolderSync.pinsClearedByHand = true
             remember()
             return
         }
-        FolderSync.pinsClearedByHand = false
         val host = tab.address?.let { Address.host(it) } ?: ""
         tab.pinId = UUID.randomUUID().toString().uppercase()
         tab.pinHome = tab.address
@@ -1366,7 +1367,7 @@ class Browser(val appContext: Context) {
 
     // MARK: - Sync
 
-    val deviceTabs: DeviceTabs
+    override val deviceTabs: DeviceTabs
         get() = DeviceTabs(
             name = FolderSync.deviceName,
             platform = "android",
@@ -1378,7 +1379,7 @@ class Browser(val appContext: Context) {
             },
         )
 
-    val pinDefs: List<PinDef>
+    override val pinDefs: List<PinDef>
         get() = tabs.mapNotNull { tab ->
             if (tab.isPrivate) return@mapNotNull null
             val letter = tab.pin ?: return@mapNotNull null
@@ -1393,34 +1394,16 @@ class Browser(val appContext: Context) {
             )
         }
 
-    fun refreshSync() {
-        FolderSync.refresh(
-            context = appContext,
-            localPins = { pinDefs },
-            onAdoptPins = { defs -> adoptPins(defs) },
-            onAfterJoin = { publishSync() },
-        )
-    }
+    fun refreshSync() = FolderSync.soon(appContext, delayMs = 0)
 
     fun chooseSyncSpace(spaceId: String) {
-        FolderSync.chooseSpace(
-            context = appContext,
-            spaceId = spaceId,
-            localPins = { pinDefs },
-            onAdoptPins = { defs -> adoptPins(defs, dropping = true) },
-        )
+        Prefs.updateSyncSpace(spaceId)
+        refreshSync()
     }
 
-    fun publishSync() {
-        FolderSync.publish(
-            context = appContext,
-            deviceTabs = deviceTabs,
-            pinDefs = pinDefs,
-            onRestorePins = { defs -> adoptPins(defs) },
-        )
-    }
+    fun publishSync() = FolderSync.soon(appContext)
 
-    fun adoptPins(defs: List<PinDef>, dropping: Boolean = false) {
+    override fun adoptPins(defs: List<PinDef>, dropping: Boolean) {
         val kept = mutableListOf<Tab>()
         val existingPinned = tabs.filter { it.pin != null }.toMutableList()
         for (def in defs) {

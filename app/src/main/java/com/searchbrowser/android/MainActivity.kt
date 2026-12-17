@@ -27,6 +27,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.searchbrowser.android.browser.Browser
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Prefs
@@ -35,6 +38,8 @@ import com.searchbrowser.android.design.SearchTheme
 import com.searchbrowser.android.engine.Dusk
 import com.searchbrowser.android.design.Strings
 import com.searchbrowser.android.ui.BrowserShell
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
@@ -82,6 +87,15 @@ class MainActivity : AppCompatActivity() {
         wireActivityCallbacks()
         registerBackNavigation()
         if (savedInstanceState == null) handleIntent(intent)
+        // What another device changed is fetched on coming back, and now and then while in use.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    browser.refreshSync()
+                    delay(60_000)
+                }
+            }
+        }
 
         setContent {
             LaunchedEffect(Prefs.look) {
@@ -247,7 +261,6 @@ class MainActivity : AppCompatActivity() {
         }
         browser.ensureActiveReady()
         browser.askToUnlockIfNeeded()
-        browser.refreshSync()
     }
 
     override fun onPause() {

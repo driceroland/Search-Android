@@ -85,7 +85,7 @@ import java.util.Calendar
  * - On New tab: Bookmarks, Often visited, Swipe left for all bookmarks, Photo Picker Wallpaper
  * - Close tabs auto-close & Biometric Lock private tabs
  * - Block ads and trackers (Shield)
- * - Folder Sync (SYNC.md JSON via Android SAF) & Space selector
+ * - Folder sync, shared with Search on the Mac & Space selector
  * - Appearance (Same as device / Light / Dark)
  * - Reload button, Hide bar while scrolling, Swipe anywhere to go back, Dark pages (Dusk), Sidebar
  * - Clear History by period (last hour / today / today & yesterday / all time), Clear Cookies & Site Data, Fire button
@@ -143,13 +143,8 @@ fun SettingsDialog(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
             }
-            val wasSync = Prefs.sync
-            Prefs.updateSyncFolderUri(uri.toString())
-            if (!wasSync) {
-                Prefs.updateSync(true) // triggers refreshSync() -> onAfterJoin publishSync()
-            } else {
-                browser.refreshSync()
-            }
+            FolderSync.moveTo(context, uri.toString())
+            if (Prefs.sync) browser.refreshSync() else Prefs.updateSync(true)
             browser.say("Sync folder connected")
         }
     }
@@ -425,10 +420,10 @@ fun SettingsDialog(
                         )
                     }
 
-                    // Folder Sync (SYNC.md compatible)
+                    // Folder sync, the one Search on the Mac has (FolderSync)
                     SectionBlock(
                         header = tr("Sync").uppercase(),
-                        footer = tr("Syncs tabs, pins, bookmarks, and settings through any folder you choose (Syncthing, Nextcloud, Drive) in Search's open JSON format. Private tabs never sync."),
+                        footer = tr("Pins, bookmarks and settings follow you between this phone and your Macs, through a folder an app such as Syncthing keeps on both. On the Mac, choose the same folder for Sync Macs through a folder. Open tabs go between phones only. Private tabs never sync."),
                     ) {
                         SiteToggleRow(
                             title = tr("Sync through a folder"),
@@ -503,6 +498,16 @@ fun SettingsDialog(
                                     }
                                 }
                             }
+                            if (FolderSync.problem == null) {
+                                SheetDivider()
+                                Text(
+                                    text = if (FolderSync.peers.isEmpty()) tr("No other device in this folder yet.")
+                                    else tr("In step with %s", FolderSync.peers.joinToString(", ")),
+                                    fontSize = 13.sp,
+                                    color = colors.muted,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
                             FolderSync.problem?.let { err ->
                                 SheetDivider()
                                 Text(
@@ -522,7 +527,7 @@ fun SettingsDialog(
                                     .height(48.dp)
                                     .clickable {
                                         Feel.tick()
-                                        FolderSync.disconnect(context)
+                                        FolderSync.disconnect()
                                     }
                                     .padding(horizontal = 16.dp),
                             ) {
@@ -721,7 +726,7 @@ fun SettingsDialog(
         AlertDialog(
             onDismissRequest = { askingEraseSync = false },
             title = { Text(tr("Delete Search's Data from Sync Folder")) },
-            text = { Text(tr("Your tabs, pins, bookmarks and settings leave the sync folder, for every device. What is on this device stays.")) },
+            text = { Text(tr("Everything Search keeps in the sync folder is deleted, and sync is turned off on this phone. What is on each device stays. A Mac that still syncs with this folder writes its own again.")) },
             confirmButton = {
                 TextButton(
                     onClick = {
