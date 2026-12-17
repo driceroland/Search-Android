@@ -25,14 +25,18 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.searchbrowser.android.browser.Browser
 import com.searchbrowser.android.data.Address
+import com.searchbrowser.android.data.Bookmark
 import com.searchbrowser.android.data.Bookmarks
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.design.Feel
@@ -65,6 +70,20 @@ fun BookmarksDialog(
     val active = browser.active
     val activeUrl = active?.address
     val canAddCurrent = active != null && activeUrl != null && !active.isPrivate && !Bookmarks.contains(activeUrl)
+
+    // A folder takes what it holds with it, on every synced device: asked first.
+    var removing by remember { mutableStateOf<Bookmark?>(null) }
+    removing?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(tr("Remove “%s”?", folder.title)) },
+            text = { Text(tr("The bookmarks in this folder are removed too, and on your synced devices.")) },
+            confirmButton = {
+                TextButton(onClick = { Bookmarks.remove(folder.id); removing = null }) { Text(tr("Remove")) }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text(tr("Cancel")) } },
+        )
+    }
 
     BackHandler {
         if (path.isNotEmpty()) path.removeAt(path.lastIndex) else onDismiss()
@@ -157,7 +176,8 @@ fun BookmarksDialog(
                                     SiteIcon(url = node.url, size = 24.dp)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = node.title,
+                                            // One whose name was emptied on a Mac is its icon alone there.
+                                            text = node.title.ifBlank { node.url?.let(Address::pretty).orEmpty() },
                                             fontSize = 15.sp,
                                             color = colors.ink,
                                             maxLines = 1,
@@ -174,7 +194,10 @@ fun BookmarksDialog(
                                     }
                                 }
                                 IconButton(
-                                    onClick = { Feel.tick(); Bookmarks.remove(node.id) },
+                                    onClick = {
+                                        Feel.tick()
+                                        if (node.children.isNullOrEmpty()) Bookmarks.remove(node.id) else removing = node
+                                    },
                                     modifier = Modifier.size(34.dp),
                                 ) {
                                     Icon(Icons.Rounded.DeleteOutline, tr("Remove from Bookmarks"), tint = colors.muted, modifier = Modifier.size(18.dp))
