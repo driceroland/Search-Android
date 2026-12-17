@@ -1,0 +1,28 @@
+Search est un petit navigateur web qui sait se faire oublier. Une page, d'un bord à l'autre, et une pilule en bas. Pas de fil, pas de compte, pas d'actualités que vous n'avez pas demandées.
+
+UNE PILULE
+• Touchez-la pour taper une adresse ou chercher.
+• Glissez-la sur le côté pour passer d'un onglet à l'autre.
+• Tirez-la vers le haut pour les voir tous.
+• Maintenez-la pour le reste : lecteur, recherche dans la page, taille du texte, partage, impression.
+
+DES PAGES CALMES
+• Les pubs et traqueurs d'adresses connues sont bloqués avant d'être chargés. Une page s'affiche mal ? Autorisez-les pour ce site en deux gestes.
+• Le lecteur ne montre que l'article.
+• Activez les pages sombres, et les sites qui n'existent qu'en blanc s'assombrissent avec le reste.
+• Masquez ce qui vous agace sur une page. Cela reste masqué.
+
+LE VÔTRE
+• Choisissez votre moteur : Google, DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant, ou le vôtre.
+• Épinglez les pages de tous les jours. Installez des apps web sur l'écran d'accueil.
+• Des onglets privés avec leurs propres cookies, derrière votre empreinte si vous voulez.
+• Jetez un œil à un lien avant de l'ouvrir.
+• Les onglets en cartes, en grandes cartes ou en liste, et une barre latérale sur tablettes et pliables.
+
+PRIVÉ
+Search n'a ni serveur, ni compte, ni statistiques, ni publicité. Votre historique, vos favoris et vos onglets restent sur votre téléphone. Activez la synchronisation et vos épingles et favoris passent par un dossier de votre choix, partagé avec Search sur votre Mac.
+
+PETIT
+Search utilise le moteur web que votre téléphone a déjà et tient à jour : l'app ne pèse que quelques mégaoctets.
+
+Search est un logiciel libre.
