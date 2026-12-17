@@ -463,12 +463,39 @@ class Browser(val appContext: Context) : SyncHost {
         }
 
         if (activeId == tab.id) {
-            val next = neighbourAfterClosing(index, tab.isPrivate)
+            val next = openerOf(tab) ?: neighbourAfterClosing(index, tab.isPrivate)
             activeId = next.id
             if (!showingTabs || tabs.none { it.isPrivate == privateView }) privateView = next.isPrivate
             wakeTab(next)
         }
         remember()
+    }
+
+    private fun openerOf(tab: Tab): Tab? = tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }
+
+    /** Whether Back has something to do here, rather than leave the app. */
+    val hasBack: Boolean
+        get() = fullscreenView != null || peek != null || zapping != null || finding || holding || editing || showingTabs ||
+            active?.let { it.reading || it.canGoBack || opensBack(it) } == true
+
+    private fun opensBack(tab: Tab) = tab.pin == null && openerOf(tab) != null
+
+    fun goBack() {
+        val here = active
+        when {
+            exitFullscreen() -> Unit
+            peek != null -> dropPeek()
+            zapping != null -> stopZap()
+            finding -> stopFind()
+            holding -> holding = false
+            editing -> dismissField()
+            showingTabs -> showingTabs = false
+            here == null -> Unit
+            here.reading -> read(here)
+            here.canGoBack -> here.back()
+            // A tab a link opened, at its first page: back to the page with the link.
+            opensBack(here) -> close(here)
+        }
     }
 
     /** The tab that takes over from a closed one at [index]: the nearest in the same mode, else the nearest. */
@@ -645,6 +672,7 @@ class Browser(val appContext: Context) : SyncHost {
 
     fun openUrlInTab(url: String, private: Boolean, behind: Boolean) {
         val tab = Tab(isPrivate = private)
+        tab.openerId = activeId
         val insertAt = (activeIndex?.plus(1) ?: tabs.size).coerceAtMost(tabs.size)
         tabs.add(insertAt, tab)
         navigateTab(tab, url)
@@ -1300,6 +1328,7 @@ class Browser(val appContext: Context) : SyncHost {
             attachInteractiveCallbacks(kept, wv)
         }
         val insertAt = (activeIndex?.plus(1) ?: tabs.size).coerceAtMost(tabs.size)
+        kept.openerId = activeId
         tabs.add(insertAt, kept)
         peek = null
         if (behind) {
@@ -1907,6 +1936,7 @@ class Browser(val appContext: Context) : SyncHost {
         active?.capture(Dusk.frameIsDark)
         val insertAt = (tabs.indexOfFirst { it.id == openerId }.takeIf { it >= 0 }?.plus(1) ?: tabs.size)
             .coerceAtMost(tabs.size)
+        child.openerId = openerId
         tabs.add(insertAt, child)
         activeId = child.id
         privateView = child.isPrivate

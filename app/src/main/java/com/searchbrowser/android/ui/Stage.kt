@@ -3,6 +3,7 @@ package com.searchbrowser.android.ui
 import androidx.compose.material.icons.rounded.Lock
 import com.searchbrowser.android.design.tr
 
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
@@ -85,6 +86,7 @@ import com.searchbrowser.android.engine.SwipeProgress
 fun WebStage(
     webView: SearchWebView?,
     modifier: Modifier = Modifier,
+    covered: Boolean = false,
 ) {
     val colors = Palette.current
     AndroidView(
@@ -97,6 +99,9 @@ fun WebStage(
             }
         },
         update = { container ->
+            // Under the tabs the page is out of sight, so TalkBack shouldn't wander into it either.
+            container.importantForAccessibility =
+                if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             if (webView == null) {
                 if (container.childCount > 0) container.removeAllViews()
                 return@AndroidView
@@ -156,6 +161,7 @@ fun PageView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = topInset, bottom = bottomFoot),
+                covered = browser.showingTabs,
             )
         }
 

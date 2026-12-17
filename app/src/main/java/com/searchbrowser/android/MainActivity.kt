@@ -23,6 +23,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -195,25 +196,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun registerBackNavigation() {
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                when {
-                    browser.exitFullscreen() -> Unit
-                    browser.peek != null -> browser.dropPeek()
-                    browser.zapping != null -> browser.stopZap()
-                    browser.finding -> browser.stopFind()
-                    browser.holding -> browser.holding = false
-                    browser.editing -> browser.dismissField()
-                    browser.showingTabs -> browser.showingTabs = false
-                    browser.active?.canGoBack == true -> browser.active?.back()
-                    else -> {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                        isEnabled = true
-                    }
-                }
-            }
-        })
+        val callback = object : OnBackPressedCallback(browser.hasBack) {
+            override fun handleOnBackPressed() = browser.goBack()
+        }
+        onBackPressedDispatcher.addCallback(this, callback)
+        // Off when Back would leave, so Android can show the home screen behind the swipe.
+        lifecycleScope.launch {
+            snapshotFlow { browser.hasBack }.collect { callback.isEnabled = it }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
