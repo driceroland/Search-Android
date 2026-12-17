@@ -7,6 +7,7 @@ import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -32,6 +33,7 @@ import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.design.Palette
 import com.searchbrowser.android.design.SearchTheme
 import com.searchbrowser.android.engine.Dusk
+import com.searchbrowser.android.design.Strings
 import com.searchbrowser.android.ui.BrowserShell
 
 class MainActivity : AppCompatActivity() {
@@ -40,14 +42,16 @@ class MainActivity : AppCompatActivity() {
         get() = (application as SearchApplication).browser
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private val webMediaPermissions = WebMediaPermissions(this)
     private var pendingPermCallback: ((Boolean) -> Unit)? = null
 
+    // Any one is enough: a person may allow only an approximate location.
     private val runtimePermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         val cb = pendingPermCallback
         pendingPermCallback = null
-        cb?.invoke(results.values.all { it })
+        cb?.invoke(results.values.any { it })
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -73,9 +77,11 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        Strings.appLocale = resources.configuration.locales[0]
+        browser.attachActivity(this)
         wireActivityCallbacks()
         registerBackNavigation()
-        handleIntent(intent)
+        if (savedInstanceState == null) handleIntent(intent)
 
         setContent {
             LaunchedEffect(Prefs.look) {
@@ -121,7 +127,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Strings.appLocale = resources.configuration.locales[0]
+    }
+
     private fun wireActivityCallbacks() {
+        browser.mediaPermissions = webMediaPermissions
         browser.onRequestFileChooser = { callback, intent ->
             fileUploadCallback?.onReceiveValue(null)
             fileUploadCallback = callback
@@ -132,10 +144,10 @@ class MainActivity : AppCompatActivity() {
         }
         browser.onRequestBiometricUnlock = { promptBiometricUnlock() }
         browser.onRequestRuntimePermissions = { perms, callback ->
-            val allGranted = perms.all {
+            val granted = perms.any {
                 ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
             }
-            if (allGranted) {
+            if (granted) {
                 callback(true)
             } else {
                 pendingPermCallback?.invoke(false)
@@ -233,6 +245,7 @@ class MainActivity : AppCompatActivity() {
             wv.onResume()
             wv.resumeTimers()
         }
+        browser.ensureActiveReady()
         browser.askToUnlockIfNeeded()
         browser.refreshSync()
     }
@@ -245,6 +258,16 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         browser.lockPrivateIfNeeded()
+    }
+
+    override fun onDestroy() {
+        webMediaPermissions.close()
+        pendingPermCallback?.invoke(false)
+        pendingPermCallback = null
+        fileUploadCallback?.onReceiveValue(null)
+        fileUploadCallback = null
+        super.onDestroy()
+        browser.detachActivity(this)
     }
 
     override fun onUserLeaveHint() {
@@ -263,9 +286,20 @@ class MainActivity : AppCompatActivity() {
         val bm = BiometricManager.from(this)
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-            browser.unlockPrivate()
-            return
+        when (bm.canAuthenticate(authenticators)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> Unit
+            // No screen lock or biometrics at all: there is nothing to unlock with, so don't lock.
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED,
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            -> {
+                browser.unlockPrivate()
+                return
+            }
+            // Temporarily unavailable or unknown: stay locked rather than open without asking.
+            else -> {
+                browser.say("Can't unlock private tabs right now")
+                return
+            }
         }
         val executor = ContextCompat.getMainExecutor(this)
         val prompt = BiometricPrompt(

@@ -1,7 +1,7 @@
 package com.searchbrowser.android.engine
 
 import android.annotation.SuppressLint
-import android.content.Context
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -36,6 +36,11 @@ data class SwipeProgress(
     val fraction: Float = 0f,
 )
 
+internal data class DocumentStartScript(
+    val source: String,
+    val origins: Set<String> = setOf("*"),
+)
+
 /**
  * Custom hardware-accelerated Android System WebView subclass tuned for Search:
  * - Zero-jank scroll delta reporting for Pill fold + custom pull-to-refresh
@@ -46,9 +51,9 @@ data class SwipeProgress(
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 class SearchWebView(
-    context: Context,
+    activity: Activity,
     val isPrivate: Boolean,
-) : WebView(context) {
+) : WebView(activity) {
 
     var onScrollEvent: ((ScrollEvent) -> Unit)? = null
     var onScrollReadEdge: (() -> Unit)? = null
@@ -60,16 +65,20 @@ class SearchWebView(
     var isZapActive: () -> Boolean = { false }
     var isPeekMode: Boolean = false
     var onPeekTap: (() -> Unit)? = null
+    internal var onBeforeLoad: ((String) -> Unit)? = null
+    /** When the person last touched the page: lets a page ask for things only right after a tap. */
+    @Volatile var lastTouchMs: Long = 0L
 
     private val defaultUserAgent: String
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val density = context.resources.displayMetrics.density
-    private val pullReachPx = 80f * density
-    private val swipeReachPx = 110f * density
-    private val swipeFlickVelocityPx = 700f * density
-    private val edgeDeadzonePx = 28f * density
+    private val touchSlop get() = ViewConfiguration.get(context).scaledTouchSlop
+    private val density get() = resources.displayMetrics.density
+    private val pullReachPx get() = 80f * density
+    private val swipeReachPx get() = 110f * density
+    private val swipeFlickVelocityPx get() = 700f * density
+    private val edgeDeadzonePx get() = 28f * density
 
     private val docStartHandlers = mutableListOf<ScriptHandler>()
+    private var documentStartScripts = emptyList<DocumentStartScript>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var velocityTracker: VelocityTracker? = null
     private var scrollIdleRunnable: Runnable? = null
@@ -111,8 +120,7 @@ class SearchWebView(
             }
         }
 
-        // Strip "; wv" token so Google OAuth and modern sites treat Search as a full browser.
-        defaultUserAgent = settings.userAgentString.replace("; wv)", ")").replace("; wv;", ";")
+        defaultUserAgent = browserUserAgent(settings.userAgentString)
         settings.apply {
             userAgentString = defaultUserAgent
             javaScriptEnabled = true
@@ -163,19 +171,26 @@ class SearchWebView(
      * Installs document-start scripts using WebViewCompat.addDocumentStartJavaScript
      * (runs before page scripts & first frame, matching WKUserScript(.atDocumentStart)).
      */
-    fun setDocumentStartScripts(scripts: List<String>) {
+    internal fun setDocumentStartScripts(scripts: List<DocumentStartScript>) {
+        if (scripts == documentStartScripts ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) return
+
         docStartHandlers.forEach { runCatching { it.remove() } }
         docStartHandlers.clear()
-
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        val origins = setOf("*")
-        for (js in scripts) {
-            if (js.isBlank()) continue
+        for (script in scripts) {
             runCatching {
-                val handler = WebViewCompat.addDocumentStartJavaScript(this, js, origins)
+                WebViewCompat.addDocumentStartJavaScript(this, script.source, script.origins)
+            }.onSuccess { handler ->
                 docStartHandlers.add(handler)
             }
         }
+        documentStartScripts = if (docStartHandlers.size == scripts.size) scripts else emptyList()
+    }
+
+    override fun loadUrl(url: String) {
+        onBeforeLoad?.invoke(url)
+        super.loadUrl(url)
     }
 
     fun captureSnapshot(fillColor: Int): Bitmap? {
@@ -222,6 +237,9 @@ class SearchWebView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_UP) {
+            lastTouchMs = System.currentTimeMillis()
+        }
         if (isPeekMode) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -443,6 +461,7 @@ class SearchWebView(
         velocityTracker = null
         docStartHandlers.forEach { runCatching { it.remove() } }
         docStartHandlers.clear()
+        onBeforeLoad = null
         onScrollEvent = null
         onScrollReadEdge = null
         onPullProgress = null
@@ -451,11 +470,9 @@ class SearchWebView(
         onSwipeProgress = null
         onSwipeNavigate = null
         stopLoading()
+        // pauseTimers() would also pause every surviving tab's WebView.
         onPause()
-        // Never call pauseTimers() — it pauses JS timers process-wide across ALL open WebViews!
-        loadUrl("about:blank")
         (parent as? ViewGroup)?.removeView(this)
-        removeAllViews()
         destroy()
     }
 
@@ -463,6 +480,21 @@ class SearchWebView(
         const val PRIVATE_PROFILE_NAME = "SearchPrivateProfile"
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        /** Without WebView's own marks, so sign-in pages treat Search as the full browser it is. */
+        fun browserUserAgent(userAgent: String): String =
+            userAgent.replace("; wv)", ")").replace("; wv;", ";").replace(" Version/4.0 ", " ")
+
+        /**
+         * The cookie store a tab's requests use. Call on the main thread. Null when a private
+         * tab's profile doesn't exist yet (so it has no cookies).
+         */
+        fun cookieManager(isPrivate: Boolean): android.webkit.CookieManager? {
+            if (!isPrivate || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                return runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
+            }
+            return runCatching { ProfileStore.getInstance().getProfile(PRIVATE_PROFILE_NAME)?.cookieManager }.getOrNull()
+        }
 
         fun clearPrivateProfile() {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {

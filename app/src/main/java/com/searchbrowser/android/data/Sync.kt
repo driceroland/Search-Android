@@ -7,8 +7,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -101,15 +105,24 @@ object FolderSync {
         set(value) = Store.prefs.edit().putBoolean("sync.pinsCleared", value).apply()
 
     val pinSpace: String
-        get() {
-            val chosen = Prefs.syncSpace
-            if (chosen != null) {
-                val match = spaces.firstOrNull { it.id.equals(chosen, ignoreCase = true) }
-                if (match != null) return match.id
-                if (spaces.isEmpty()) return chosen
-            }
-            return spaces.firstOrNull()?.id ?: FIRST_SPACE_ID
+        get() = pinSpaceFor(Prefs.syncSpace, spaces)
+
+    internal fun pinSpaceFor(chosen: String?, known: List<SpaceInfo>): String {
+        if (chosen != null) {
+            if (known.isEmpty()) return chosen
+            known.firstOrNull { it.id.equals(chosen, ignoreCase = true) }?.let { return it.id }
         }
+        return known.firstOrNull()?.id ?: FIRST_SPACE_ID
+    }
+
+    // Reads and writes of the folder, and of [meta], take turns: two saves can't write the
+    // same file at once, and a save can't land in the middle of a read.
+    private val turn = Mutex()
+    private val inOrder = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    private fun inTurn(work: suspend () -> Unit) {
+        inOrder.launch { turn.withLock { work() } }
+    }
 
     fun init() {
         var id = Store.prefs.getString("sync.deviceId", null)
@@ -147,13 +160,13 @@ object FolderSync {
     ) {
         if (!Prefs.sync) return
         val treeUriStr = Prefs.syncFolderUri ?: return
-        Store.ioScope.launch {
+        inTurn {
             runCatching {
                 val treeUri = Uri.parse(treeUriStr)
                 val root = DocumentFile.fromTreeUri(context, treeUri)
                 if (root == null || !root.exists() || !root.canRead()) {
                     withContext(Dispatchers.Main) { problem = "Sync folder isn't accessible. Pick it again." }
-                    return@launch
+                    return@inTurn
                 }
 
                 // Read all JSON files once into memory so spaces.json is always resolved before pins.<space>.json.
@@ -213,11 +226,7 @@ object FolderSync {
                 val chosenSpace = Prefs.syncSpace
                 val chosenStillExists = chosenSpace != null &&
                     (resolvedSpaces.isEmpty() || resolvedSpaces.any { it.id.equals(chosenSpace, ignoreCase = true) })
-                val effectiveSpace = if (chosenSpace != null && chosenStillExists) {
-                    resolvedSpaces.firstOrNull { it.id.equals(chosenSpace, ignoreCase = true) }?.id ?: chosenSpace
-                } else {
-                    resolvedSpaces.firstOrNull()?.id ?: FIRST_SPACE_ID
-                }
+                val effectiveSpace = pinSpaceFor(chosenSpace, resolvedSpaces)
 
                 val pinsEntry = filesByLower["pins.${effectiveSpace.lowercase()}.json"]
                 val foundPinsRaw = pinsEntry?.second
@@ -317,10 +326,12 @@ object FolderSync {
         val bookmarksEmptied = Bookmarks.emptiedByHand
         val sharedSettings = Prefs.shared
 
-        Store.ioScope.launch {
+        inTurn {
+            // Sync may have been switched off while this waited.
+            if (!Prefs.sync || !meta.joined) return@inTurn
             runCatching {
-                val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUriStr)) ?: return@launch
-                if (!root.canWrite()) return@launch
+                val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUriStr)) ?: return@inTurn
+                if (!root.canWrite()) return@inTurn
 
                 // 1. Device tabs: never rewrite for `at` alone (compare name + platform + tabs).
                 val deviceCompareKey = canonicalJson(
@@ -404,13 +415,13 @@ object FolderSync {
         val treeUriStr = Prefs.syncFolderUri
         others = emptyMap()
         problem = null
-        meta.joined = false
-        meta.lastJson.clear()
-        saveMeta()
-        if (treeUriStr != null) {
-            Store.ioScope.launch {
+        inTurn {
+            meta.joined = false
+            meta.lastJson.clear()
+            saveMeta()
+            if (treeUriStr != null) {
                 runCatching {
-                    val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUriStr)) ?: return@launch
+                    val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUriStr)) ?: return@inTurn
                     root.listFiles().firstOrNull {
                         it.name.equals("device.$deviceId.json", ignoreCase = true)
                     }?.delete()
@@ -425,13 +436,13 @@ object FolderSync {
         others = emptyMap()
         spaces = emptyList()
         problem = null
-        meta = SyncMeta()
-        saveMeta()
         Prefs.updateSync(false)
-        if (treeUriStr != null) {
-            Store.ioScope.launch {
+        inTurn {
+            meta = SyncMeta()
+            saveMeta()
+            if (treeUriStr != null) {
                 runCatching {
-                    val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUriStr)) ?: return@launch
+                    val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUriStr)) ?: return@inTurn
                     for (doc in root.listFiles()) {
                         val lower = doc.name?.lowercase() ?: continue
                         if (lower.startsWith("device.") ||
@@ -458,10 +469,9 @@ object FolderSync {
 
     private fun writeJson(context: Context, dir: DocumentFile, fileName: String, content: String) {
         val existing = dir.listFiles().firstOrNull { it.name.equals(fileName, ignoreCase = true) }
-        val file = existing ?: dir.createFile("application/json", fileName) ?: return
-        context.contentResolver.openOutputStream(file.uri, "wt")?.use { out ->
-            out.write(content.toByteArray(Charsets.UTF_8))
-        }
+        val file = existing ?: dir.createFile("application/json", fileName) ?: error("Couldn't create $fileName")
+        val out = context.contentResolver.openOutputStream(file.uri, "wt") ?: error("Couldn't write $fileName")
+        out.use { it.write(content.toByteArray(Charsets.UTF_8)) }
     }
 
     // ---- SYNC.md helpers (internal for JVM unit testing) ----

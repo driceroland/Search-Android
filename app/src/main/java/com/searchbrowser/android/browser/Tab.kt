@@ -1,6 +1,6 @@
 package com.searchbrowser.android.browser
 
-import android.content.Context
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
 
 data class TabFailure(
     val url: String,
@@ -69,7 +70,7 @@ class Tab(
     val isPrivate: Boolean = false,
     val key: String = UUID.randomUUID().toString(),
 ) {
-    var webView: SearchWebView? = null
+    var webView by mutableStateOf<SearchWebView?>(null)
         private set
 
     var title by mutableStateOf("")
@@ -97,18 +98,21 @@ class Tab(
     var duskNative: Boolean? = null
     var textZoom by mutableDoubleStateOf(1.0)
     var failure by mutableStateOf<TabFailure?>(null)
+    /** The page names a web app manifest, so it can be installed as an app. */
+    var hasManifest by mutableStateOf(false)
     var pull by mutableFloatStateOf(0f)
     var waking by mutableStateOf(false)
     var hasCommittedPage: Boolean = false
+    /** The page's process ended while the tab was out of sight: it loads again when seen. */
     var needsReload: Boolean = false
+    var crashedMs: Long = 0L
     var seenMs: Long = System.currentTimeMillis()
 
-    var pendingUrl: String? = null
-        private set
+    private var pendingUrl: String? = null
     private var savedBundle: Bundle? = null
     private var lastEdgeReadMs: Long = 0L
 
-    val isBlank: Boolean get() = address == null
+    val isBlank: Boolean get() = address == null && webView == null && savedBundle == null
 
     val label: String
         get() = when {
@@ -126,25 +130,17 @@ class Tab(
     val isInsecureHttp: Boolean
         get() = address?.startsWith("http://", ignoreCase = true) == true
 
-    fun attachWebView(view: SearchWebView) {
-        webView = view
-    }
-
-    fun ensureWebView(context: Context, configure: (SearchWebView) -> Unit): SearchWebView {
+    fun ensureWebView(activity: Activity, configure: (SearchWebView) -> Unit): SearchWebView {
         webView?.let { return it }
-        val created = SearchWebView(context, isPrivate)
+        val created = SearchWebView(activity, isPrivate)
         webView = created
         configure(created)
         return created
     }
 
-    fun go(
-        url: String,
-        context: Context,
-        configure: (SearchWebView) -> Unit,
-        prepareLoad: ((SearchWebView, String) -> Unit)? = null,
-    ) {
-        pendingUrl = null
+    fun go(url: String, activity: Activity?, configure: (SearchWebView) -> Unit) {
+        pendingUrl = url
+        savedBundle = null
         failure = null
         reading = false
         dusked = false
@@ -152,9 +148,10 @@ class Tab(
         needsReload = false
         address = url
         title = ""
-        val wv = ensureWebView(context, configure)
-        prepareLoad?.invoke(wv, url)
+        if (activity == null) return
+        val wv = ensureWebView(activity, configure)
         wv.loadUrl(url)
+        pendingUrl = null
     }
 
     fun restore(url: String, title: String, bundleBytes: ByteArray? = null) {
@@ -167,34 +164,21 @@ class Tab(
         snapshot = Snapshots.read(key)
     }
 
-    fun wake(
-        context: Context,
-        configure: (SearchWebView) -> Unit,
-        prepareLoad: ((SearchWebView, String) -> Unit)? = null,
-    ) {
-        val url = pendingUrl ?: run {
-            if (needsReload) {
-                val reloadUrl = address ?: return
-                needsReload = false
-                go(reloadUrl, context, configure, prepareLoad)
-            }
+    fun wake(activity: Activity, configure: (SearchWebView) -> Unit) {
+        if (needsReload) {
+            needsReload = false
+            address?.let { go(it, activity, configure) }
             return
         }
+        val url = pendingUrl
+        val state = savedBundle
+        if (url == null && state == null) return
+        waking = snapshot != null
+        val wv = ensureWebView(activity, configure)
         pendingUrl = null
-        needsReload = false
-        waking = true
-        val wv = ensureWebView(context, configure)
-        prepareLoad?.invoke(wv, url)
-        val b = savedBundle
         savedBundle = null
-        if (b != null) {
-            val restored = wv.restoreState(b)
-            if (restored == null || wv.url.isNullOrBlank()) {
-                wv.loadUrl(url)
-            }
-        } else {
-            wv.loadUrl(url)
-        }
+        val restored = state?.let(wv::restoreState)
+        if (url != null && (restored == null || wv.url.isNullOrBlank())) wv.loadUrl(url)
     }
 
     fun detachDeadWebView() {
@@ -288,15 +272,28 @@ class Tab(
         }
     }
 
+    fun releaseWebView() {
+        val view = webView ?: return
+        pendingUrl = address ?: view.url
+        savedBundle = Bundle().takeIf { view.saveState(it) != null }
+        webView = null
+        view.teardown()
+        loading = false
+        waking = false
+        reading = false
+        pull = 0f
+    }
+
     fun close() {
         Snapshots.remove(key)
-        webView?.teardown()
+        val view = webView
         webView = null
+        view?.teardown()
         snapshot = null
     }
 
     companion object {
-        private val EDGE_SCRIPT = """
+        internal val EDGE_SCRIPT = """
             (function(){
               var pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
               function rgb(c){ if (!c || /^rgba?\(/.test(c)) return c;
@@ -393,18 +390,22 @@ object Snapshots {
     }
 
     fun write(bmp: Bitmap, key: String) {
-        val target = file(key)
-        val copy = bmp.copy(Bitmap.Config.RGB_565, false) ?: return
         Store.ioScope.launch {
             runCatching {
-                val scaled = if (copy.width > 720) {
-                    val h = (copy.height * 720f / copy.width).toInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(copy, 720, h, true).also { copy.recycle() }
-                } else copy
-                val baos = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
-                scaled.recycle()
-                Store.writeAtomic(target, baos.toByteArray())
+                val preview = if (bmp.width > 720) {
+                    val height = (bmp.height * 720f / bmp.width).roundToInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bmp, 720, height, true)
+                } else {
+                    bmp
+                }
+                try {
+                    val bytes = ByteArrayOutputStream()
+                    if (preview.compress(Bitmap.CompressFormat.JPEG, 72, bytes)) {
+                        Store.writeAtomic(file(key), bytes.toByteArray())
+                    }
+                } finally {
+                    if (preview !== bmp) preview.recycle()
+                }
             }
         }
     }

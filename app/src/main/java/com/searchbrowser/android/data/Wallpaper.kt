@@ -1,9 +1,14 @@
+// The platform ExifInterface's known bugs are in releases below this app's minSdk (26).
+@file:Suppress("ExifInterface")
+
 package com.searchbrowser.android.data
 
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -37,7 +42,7 @@ object Wallpaper {
         Store.ioScope.launch {
             val dm = context.resources.displayMetrics
             val longest = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1440)
-            val scaled = decodeScaled(context, uri, longest) ?: return@launch
+            val scaled = runCatching { decodeScaled(context, uri, longest) }.getOrNull() ?: return@launch
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
             Store.writeAtomic(file, baos.toByteArray())
@@ -45,47 +50,58 @@ object Wallpaper {
         }
     }
 
-    private fun decodeScaled(context: Context, uri: Uri, longest: Int): Bitmap? = runCatching {
+    /**
+     * Decodes the picked image no larger than [longest] pixels on its long side and upright,
+     * without ever holding the full-size photo in memory.
+     */
+    private fun decodeScaled(context: Context, uri: Uri, longest: Int): Bitmap? {
+        val resolver = context.contentResolver
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            // Reads every format the gallery offers, and turns the photo upright itself.
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val w = info.size.width
-                val h = info.size.height
-                val maxDim = maxOf(w, h)
-                if (maxDim > longest) {
-                    val ratio = longest.toFloat() / maxDim.toFloat()
+                val ratio = longest.toFloat() / maxOf(info.size.width, info.size.height)
+                if (ratio < 1f) {
                     decoder.setTargetSize(
-                        (w * ratio).toInt().coerceAtLeast(1),
-                        (h * ratio).toInt().coerceAtLeast(1),
+                        (info.size.width * ratio).toInt().coerceAtLeast(1),
+                        (info.size.height * ratio).toInt().coerceAtLeast(1),
                     )
                 }
             }
-        } else {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            var sample = 1
-            var maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            while (maxDim / (sample * 2) >= longest) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val picked = context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            } ?: return@runCatching null
-            val dim = maxOf(picked.width, picked.height)
-            if (dim > longest) {
-                val ratio = longest.toFloat() / dim.toFloat()
-                Bitmap.createScaledBitmap(
-                    picked,
-                    (picked.width * ratio).toInt().coerceAtLeast(1),
-                    (picked.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                ).also { if (it !== picked) picked.recycle() }
-            } else {
-                picked
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= longest) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val sampled = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+
+        val orientation = runCatching {
+            resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+        val ratio = minOf(1f, longest.toFloat() / maxOf(sampled.width, sampled.height))
+        val matrix = Matrix().apply {
+            if (ratio < 1f) postScale(ratio, ratio)
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> { postRotate(90f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_TRANSVERSE -> { postRotate(270f); postScale(-1f, 1f) }
             }
         }
-    }.getOrNull()
+        if (matrix.isIdentity) return sampled
+        val out = Bitmap.createBitmap(sampled, 0, 0, sampled.width, sampled.height, matrix, true)
+        if (out !== sampled) sampled.recycle()
+        return out
+    }
 
     fun remove() {
         image = null

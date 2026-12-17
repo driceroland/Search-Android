@@ -15,16 +15,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.searchbrowser.android.design.Feel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -58,6 +62,7 @@ object Downloads {
 
     private val going = ConcurrentHashMap<String, ActiveDownload>()
     private var hideJob: Job? = null
+    private const val MAX_REDIRECTS = 10
 
     fun start(
         context: Context,
@@ -80,7 +85,7 @@ object Downloads {
         updateAggregateProgress()
         shown = DownloadShown.Going
 
-        val job = Store.ioScope.launch {
+        val job = Store.ioScope.launch(start = CoroutineStart.LAZY) {
             val result = runCatching {
                 if (url.startsWith("data:", ignoreCase = true)) {
                     val decoded = decodeDataUrl(url) ?: error("Invalid data URL")
@@ -113,10 +118,11 @@ object Downloads {
                 }
             }
 
-            withContext(Dispatchers.Main) {
-                going.remove(dlId)
-                val err = result.exceptionOrNull()
-                if (err is CancellationException) {
+            val stopped = result.exceptionOrNull() is CancellationException || !isActive
+            withContext(NonCancellable + Dispatchers.Main) {
+                // Already taken off the list by cancel(), which owns the button now.
+                if (going.remove(dlId) == null) return@withContext
+                if (stopped) {
                     if (going.isEmpty()) shown = null else updateAggregateProgress()
                     return@withContext
                 }
@@ -142,6 +148,7 @@ object Downloads {
             }
         }
         active.job = job
+        job.start()
     }
 
     private fun openFollowingRedirects(
@@ -152,28 +159,48 @@ object Downloads {
         active: ActiveDownload,
     ): HttpURLConnection {
         var current = initialUrl
-        repeat(6) {
+        repeat(MAX_REDIRECTS + 1) {
+            val target = URL(current)
+            if (target.protocol != "http" && target.protocol != "https") error("Unsupported scheme")
+            // Asked again for every hop, so cookies only go to the host they belong to.
             val cookies = runCatching { cookieManager?.getCookie(current) }.getOrNull()
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+            val conn = (target.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 12_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
                 if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
-                if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+                refererFor(referer, target)?.let { setRequestProperty("Referer", it) }
                 if (!cookies.isNullOrBlank()) setRequestProperty("Cookie", cookies)
             }
+            // Known before connecting, so a stop can also end a connection still being made.
             active.connection = conn
+            if (!going.containsKey(active.id)) {
+                conn.disconnect()
+                throw CancellationException("Download stopped")
+            }
             val code = conn.responseCode
-            if (code in 300..399) {
+            if (code in 300..399 && code != 304) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) error("Redirect without location")
-                current = URL(URL(current), loc).toString()
+                current = URL(target, loc).toString()
             } else {
                 return conn
             }
         }
         error("Too many redirects")
+    }
+
+    /** The page's address for its own site, only its origin for another, nothing from https to http. */
+    internal fun refererFor(referer: String?, target: URL): String? {
+        if (referer.isNullOrBlank()) return null
+        val from = runCatching { URL(referer) }.getOrNull() ?: return null
+        if (from.protocol != "http" && from.protocol != "https") return null
+        if (from.protocol == "https" && target.protocol != "https") return null
+        val port = if (from.port == -1) "" else ":${from.port}"
+        val origin = "${from.protocol}://${from.host}$port/"
+        val same = from.protocol == target.protocol && from.host.equals(target.host, ignoreCase = true) && from.port == target.port
+        return if (same) referer.substringBefore('#') else origin
     }
 
     private fun decodeDataUrl(url: String): Pair<ByteArray, String?>? {
@@ -198,9 +225,6 @@ object Downloads {
         totalBytes: Long,
         active: ActiveDownload,
     ): Uri {
-        val buf = ByteArray(16 * 1024)
-        var readSoFar = 0L
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -212,25 +236,14 @@ object Downloads {
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not create download entry")
             try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        readSoFar += n
-                        if (totalBytes > 0) {
-                            active.progress = (readSoFar.toFloat() / totalBytes.toFloat()).coerceIn(0.04f, 0.99f)
-                            withContext(Dispatchers.Main) { updateAggregateProgress() }
-                        }
-                    }
-                } ?: error("Could not open output stream")
+                val out = resolver.openOutputStream(uri) ?: error("Could not open output stream")
+                out.use { copy(input, it, totalBytes, active) }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
                 return uri
             } catch (t: Throwable) {
-                resolver.delete(uri, null, null)
+                runCatching { resolver.delete(uri, null, null) }
                 throw t
             }
         } else {
@@ -244,19 +257,7 @@ object Downloads {
                 count++
             }
             try {
-                target.outputStream().use { out ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        readSoFar += n
-                        if (totalBytes > 0) {
-                            active.progress = (readSoFar.toFloat() / totalBytes.toFloat()).coerceIn(0.04f, 0.99f)
-                            withContext(Dispatchers.Main) { updateAggregateProgress() }
-                        }
-                    }
-                }
+                target.outputStream().use { copy(input, it, totalBytes, active) }
                 return androidx.core.content.FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
@@ -269,6 +270,28 @@ object Downloads {
         }
     }
 
+    private suspend fun copy(input: InputStream, out: OutputStream, totalBytes: Long, active: ActiveDownload) {
+        val buf = ByteArray(16 * 1024)
+        var readSoFar = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            out.write(buf, 0, n)
+            readSoFar += n
+            if (totalBytes > 0) {
+                val frac = (readSoFar.toFloat() / totalBytes.toFloat()).coerceIn(0.04f, 0.99f)
+                if (frac - active.progress >= 0.01f) {
+                    active.progress = frac
+                    withContext(Dispatchers.Main) { updateAggregateProgress() }
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (totalBytes > 0 && readSoFar < totalBytes) error("Download ended early")
+    }
+
     private fun updateAggregateProgress() {
         if (going.isEmpty()) return
         val avg = going.values.map { it.progress }.average().toFloat()
@@ -279,8 +302,9 @@ object Downloads {
         val active = going.values.toList()
         going.clear()
         for (dl in active) {
-            runCatching { dl.connection?.disconnect() }
             dl.job?.cancel()
+            // Closing the connection unblocks a read that cancellation alone can't interrupt.
+            dl.connection?.let { conn -> Store.ioScope.launch { runCatching { conn.disconnect() } } }
         }
         hideJob?.cancel()
         Feel.tick()

@@ -226,11 +226,19 @@ private fun BrowserContent(
         val walkOffset = walkAnim.value
         val lift = liftAnim.value
 
-        val heading: String? = remember(walkOffset, widthPx, browser.activeId, browser.tabs.size) {
-            if (abs(walkOffset) <= widthPx * 0.33f) null
-            else {
+        val heading: String? = remember(walkOffset, widthPx, browser.activeId, browser.tabs.size, browser.locked) {
+            if (abs(walkOffset) <= widthPx * 0.33f) {
+                // Nor does the pill while the locked tab itself is on screen.
+                if (browser.locked && browser.active?.isPrivate == true) tr("Private tab") else null
+            } else {
                 val target = browser.neighbour(if (walkOffset < 0f) 1 else -1)
-                target?.short ?: if (walkOffset < 0f) tr("New tab") else null
+                when {
+                    // A locked private tab doesn't name its site.
+                    target != null && target.isPrivate && browser.locked -> tr("Private tab")
+                    target != null -> target.short
+                    walkOffset < 0f -> tr("New tab")
+                    else -> null
+                }
             }
         }
 
@@ -256,7 +264,7 @@ private fun BrowserContent(
                         .graphicsLayer { translationX = widthPx + gapPx + walkOffset }
                         .clip(RoundedCornerShape(pageCorner)),
                 ) {
-                    TabSnapshotCard(tab = browser.neighbour(1))
+                    browser.neighbour(1).let { next -> TabSnapshotCard(tab = next, hidden = next?.isPrivate == true && browser.locked) }
                 }
             }
             if (walkOffset > 1f) {
@@ -266,7 +274,7 @@ private fun BrowserContent(
                         .graphicsLayer { translationX = -(widthPx + gapPx) + walkOffset }
                         .clip(RoundedCornerShape(pageCorner)),
                 ) {
-                    TabSnapshotCard(tab = browser.neighbour(-1))
+                    browser.neighbour(-1).let { next -> TabSnapshotCard(tab = next, hidden = next?.isPrivate == true && browser.locked) }
                 }
             }
 
@@ -292,14 +300,17 @@ private fun BrowserContent(
                         .graphicsLayer { translationX = walkOffset }
                         .clip(RoundedCornerShape(pageCorner)),
                 ) {
-                    PageView(
-                        browser = browser,
-                        tab = tab,
-                        topInset = topInset,
-                        bottomFoot = bottomFoot,
-                    )
+                    // A locked private page isn't drawn at all, so nothing shows through the lock or
+                    // reaches accessibility services.
                     if (browser.locked && tab.isPrivate) {
                         LockedOverlay(browser = browser)
+                    } else {
+                        PageView(
+                            browser = browser,
+                            tab = tab,
+                            topInset = topInset,
+                            bottomFoot = bottomFoot,
+                        )
                     }
                 }
             }
@@ -346,12 +357,16 @@ private fun BrowserContent(
                     interactive = !browser.holding,
                     newPrivate = browser.privateView,
                     hasOtherDevices = othersOpen,
-                    onTapAddress = { browser.edit() },
+                    onTapAddress = {
+                        if (browser.locked && tab.isPrivate) browser.onRequestBiometricUnlock?.invoke() else browser.edit()
+                    },
                     onTapTabs = {
-                        tab.capture(colors.isDark)
+                        if (!(browser.locked && tab.isPrivate)) tab.capture(colors.isDark)
                         browser.showingTabs = true
                     },
-                    onHoldPill = { browser.holding = true },
+                    onHoldPill = {
+                        if (browser.locked && tab.isPrivate) browser.onRequestBiometricUnlock?.invoke() else browser.holding = true
+                    },
                     onWalk = { dx ->
                         if (!walking) {
                             walking = true
@@ -382,7 +397,7 @@ private fun BrowserContent(
                                 if (targetTab != null) {
                                     browser.select(targetTab)
                                 } else {
-                                    browser.newTab()
+                                    browser.newTab(private = browser.active?.isPrivate == true)
                                 }
                                 Feel.land()
                                 walkAnim.snapTo(0f)
@@ -589,10 +604,7 @@ private fun BrowserContent(
                         browser.closeAll()
                     },
                 ) {
-                    Text(
-                        if (loose == 1) tr("Close 1 Tab") else tr("Close %d Tabs", loose),
-                        color = Color(0xFFD93025),
-                    )
+                    Text(if (loose == 1) tr("Close 1 Tab") else tr("Close %d Tabs", loose), color = Color(0xFFD93025))
                 }
             },
             dismissButton = {
@@ -600,9 +612,18 @@ private fun BrowserContent(
             },
         )
     }
+    browser.installer.offer?.let { offer ->
+        InstallDialog(
+            offer = offer,
+            pageHasManifest = browser.tabs.firstOrNull { it.id == offer.tabId }?.hasManifest == true,
+            onAdd = { Feel.done(); browser.installer.confirm() },
+            onCancel = { browser.installer.dismiss() },
+        )
+    }
     if (browser.askingFire) {
         AlertDialog(
             onDismissRequest = { browser.askingFire = false },
+            title = { Text(tr("Clear Everything?")) },
             text = {
                 Text(tr("Close every tab and clear history and website data? Pins stay. You'll be signed out of every site."))
             },
@@ -632,7 +653,7 @@ private fun LockedOverlay(browser: Browser) {
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.ground.copy(alpha = 0.96f)),
+            .background(colors.ground),
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

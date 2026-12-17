@@ -1,12 +1,16 @@
 package com.searchbrowser.android
 
 import com.searchbrowser.android.browser.Tab
+import java.net.URL
+import com.searchbrowser.android.engine.SearchWebView
+import com.searchbrowser.android.data.Downloads
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Bookmark
 import com.searchbrowser.android.data.Bookmarks
 import com.searchbrowser.android.data.Engine
 import com.searchbrowser.android.data.FolderSync
 import com.searchbrowser.android.data.PinDef
+import com.searchbrowser.android.data.SpaceInfo
 import com.searchbrowser.android.data.SitePrefs
 import com.searchbrowser.android.data.SiteSearch
 import com.searchbrowser.android.data.Sites
@@ -38,6 +42,10 @@ class CoreLogicTest {
         assertEquals("github.com/driceroland/Search-iOS", Address.pretty("https://www.github.com/driceroland/Search-iOS"))
         assertEquals("github.com", Address.host("https://www.github.com/driceroland/Search-iOS"))
         assertEquals("example.com", Address.host("https://EXAMPLE.COM/"))
+        assertEquals("localhost:8081", Address.site("http://localhost:8081/b/"))
+        assertEquals("example.com", Address.site("https://www.example.com:443/x"))
+        assertEquals("example.com", Address.site("http://example.com:80/"))
+        assertEquals("example.com:8443", Address.site("https://example.com:8443/"))
     }
 
     @Test
@@ -61,6 +69,34 @@ class CoreLogicTest {
         assertEquals("rust", Engine.wordsIn("https://kagi.com/search?q=rust", ""))
         assertEquals("custom query", Engine.wordsIn("https://search.example.org/?term=custom+query", "https://search.example.org/?term=%s"))
         assertNull(Engine.wordsIn("https://en.wikipedia.org/wiki/Smartphone", ""))
+    }
+
+    @Test
+    fun customEngineSuggestionsAddress() {
+        // Empty or unusable: a custom engine still sends nothing.
+        assertNull(Engine.CUSTOM.suggestionsUrl("kotlin", ""))
+        assertNull(Engine.CUSTOM.suggestionsUrl("kotlin", "http://example.com/suggest?q=%s"))
+        assertNull(Engine.CUSTOM.suggestionsUrl("kotlin", "https://example.com/suggest"))
+        assertFalse(Engine.suggestionAccepts("http://example.com/suggest?q=%s"))
+        // https with %s, typed without its scheme, or copied with {searchTerms}.
+        assertEquals(
+            "https://example.com/suggest?q=kotlin%20compose",
+            Engine.CUSTOM.suggestionsUrl("kotlin compose", "https://example.com/suggest?q=%s"),
+        )
+        assertEquals(
+            "https://example.com/ac?q=rust",
+            Engine.CUSTOM.suggestionsUrl("rust", "  example.com/ac?q=%s "),
+        )
+        assertEquals(
+            "https://example.com/ac?q=rust",
+            Engine.CUSTOM.suggestionsUrl("rust", "https://example.com/ac?q={searchTerms}"),
+        )
+        assertTrue(Engine.suggestionAccepts("example.com/ac?q={searchTerms}"))
+        // Built-in engines ignore the custom address.
+        assertEquals(
+            "https://duckduckgo.com/ac/?type=list&q=rust",
+            Engine.DUCKDUCKGO.suggestionsUrl("rust", "https://example.com/ac?q=%s"),
+        )
     }
 
     @Test
@@ -96,6 +132,11 @@ class CoreLogicTest {
         // YouTube first-party ad endpoints & IMA SDK blocked
         assertTrue(Shield.shouldBlock("www.youtube.com", "/api/stats/ads", "", "www.youtube.com"))
         assertTrue(Shield.shouldBlock("m.youtube.com", "/youtubei/v1/player/ad_break", "", "m.youtube.com"))
+        assertTrue(Shield.shouldBlock("tv.youtube.com", "/api/stats/ads", "", "tv.youtube.com"))
+        assertTrue(Shield.isYouTubeHost("player.embed.youtube-nocookie.com"))
+        assertFalse(Shield.isYouTubeHost("youtube.com.example.org"))
+        assertTrue("https://*.youtube.com" in Shield.youtubeOrigins)
+        assertTrue("https://youtube.com" in Shield.youtubeOrigins)
         assertTrue(Shield.shouldBlock("www.youtube.com", "/api/stats/qoe", "docid=1&adformat=15", "www.youtube.com"))
         assertFalse(Shield.shouldBlock("www.youtube.com", "/api/stats/qoe", "docid=1", "www.youtube.com"))
         assertTrue(Shield.shouldBlock("imasdk.googleapis.com", "/js/sdkloader/ima3.js", "", "m.youtube.com"))
@@ -104,6 +145,18 @@ class CoreLogicTest {
         assertFalse(Shield.shouldBlock("static.doubleclick.net", "/instream/ad_status.js", "", "www.youtube.com"))
         // Still blocked on non-YouTube pages
         assertTrue(Shield.shouldBlock("static.doubleclick.net", "/instream/ad_status.js", "", "example.com"))
+    }
+
+    @Test
+    fun navigationWithoutActivityKeepsTheDestination() {
+        val tab = Tab()
+        val destination = "https://example.com/path?value=1"
+
+        tab.go(destination, activity = null) { error("A detached tab must not create a WebView") }
+
+        assertEquals(destination, tab.address)
+        assertNull(tab.webView)
+        assertFalse(tab.isBlank)
     }
 
     @Test
@@ -250,5 +303,68 @@ class CoreLogicTest {
             ),
         )
         assertEquals(2, union.size)
+    }
+
+    @Test
+    fun localAddressesUseHttpAndLookalikesDoNot() {
+        assertEquals("http://127.0.0.1:8080", Address.url("127.0.0.1:8080"))
+        assertEquals("http://172.20.0.4", Address.url("172.20.0.4"))
+        assertEquals("https://172.32.0.4", Address.url("172.32.0.4"))
+        assertEquals("http://[::1]:3000/", Address.url("[::1]:3000/"))
+        assertEquals("https://192.168.example.com", Address.url("192.168.example.com"))
+        assertEquals("https://10.example.com", Address.url("10.example.com"))
+        assertNull(Address.url("[::1"))
+        assertNull(Address.url("999.1.1.1"))
+    }
+
+    @Test
+    fun siteSearchHomeKeepsItsSection() {
+        val maps = SiteSearch.builtIn.first { it.name == "Google Maps" }
+        assertEquals("https://www.google.com/maps", maps.home)
+        val figma = SiteSearch.builtIn.first { it.name == "Figma Community" }
+        assertEquals("https://www.figma.com/community", figma.home)
+        val github = SiteSearch.builtIn.first { it.name == "GitHub" }
+        assertEquals("https://www.github.com", github.home)
+    }
+
+    @Test
+    fun pinSpaceFollowsTheSpacesJustRead() {
+        val spaces = listOf(SpaceInfo("a", "Home"), SpaceInfo("b", "Work"))
+        assertEquals("b", FolderSync.pinSpaceFor("b", spaces))
+        assertEquals("a", FolderSync.pinSpaceFor("gone", spaces))
+        assertEquals("gone", FolderSync.pinSpaceFor("gone", emptyList()))
+        assertEquals(FolderSync.FIRST_SPACE_ID, FolderSync.pinSpaceFor(null, emptyList()))
+    }
+
+    @Test
+    fun frenchCoversAppearanceChoices() {
+        val french = Locale.FRENCH
+        assertEquals("Comme l'appareil", Strings.tr("Same as device", locale = french))
+        assertEquals("Comme le téléphone", Strings.tr("Same as phone", locale = french))
+        assertEquals("Annuler", Strings.tr("Cancel", locale = french))
+    }
+
+    @Test
+    fun downloadsTellOtherSitesOnlyWhereTheyCameFrom() {
+        val page = "https://shop.example.com/orders/42?token=secret#top"
+        fun to(url: String) = Downloads.refererFor(page, URL(url))
+        assertEquals("https://shop.example.com/orders/42?token=secret", to("https://shop.example.com/file.pdf"))
+        assertEquals("https://shop.example.com/", to("https://cdn.example.net/file.pdf"))
+        assertNull(to("http://cdn.example.net/file.pdf"))
+        assertNull(Downloads.refererFor(null, URL("https://cdn.example.net/file.pdf")))
+        assertNull(Downloads.refererFor("about:blank", URL("https://cdn.example.net/file.pdf")))
+    }
+
+    @Test
+    fun pinSpaceIgnoresTheCaseOfIds() {
+        val spaces = listOf(SpaceInfo("AAAA", "Home"), SpaceInfo("BBBB", "Work"))
+        assertEquals("BBBB", FolderSync.pinSpaceFor("bbbb", spaces))
+        assertEquals("AAAA", FolderSync.pinSpaceFor("cccc", spaces))
+    }
+
+    @Test
+    fun userAgentIsABrowsers() {
+        val webView = "Mozilla/5.0 (Linux; Android 16; Pixel 9 Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36"
+        assertEquals(webView.replace("; wv", "").replace("Version/4.0 ", ""), SearchWebView.browserUserAgent(webView))
     }
 }

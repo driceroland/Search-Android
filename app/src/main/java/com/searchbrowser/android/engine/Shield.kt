@@ -78,10 +78,16 @@ object Shield {
         "/youtubei/v1/player/ad_break", "/pcs/activeview",
     )
 
-    private val youtubeHosts = setOf(
-        "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
-        "youtube-nocookie.com", "www.youtube-nocookie.com",
-    )
+    private val youtubeDomains = setOf("youtube.com", "youtube-nocookie.com")
+
+    val youtubeOrigins = buildSet {
+        for (domain in youtubeDomains) {
+            for (scheme in listOf("https", "http")) {
+                add("$scheme://$domain")
+                add("$scheme://*.$domain")
+            }
+        }
+    }
 
     private val genericSlots = listOf(
         ".adsbygoogle", "ins.adsbygoogle", "[id^=\"google_ads_\"]",
@@ -165,12 +171,8 @@ object Shield {
         }
 
         // Third-party unwanted ad & tracker networks
-        val isThirdParty = page == null || registrableSite(host) != registrableSite(page)
-        if (isThirdParty && matchesDomainSet(host, unwantedHosts)) {
-            return true
-        }
-
-        return false
+        if (!matchesDomainSet(host, unwantedHosts)) return false
+        return page == null || registrableSite(host) != registrableSite(page)
     }
 
     fun blockedResponse(): WebResourceResponse = emptyResponse
@@ -209,11 +211,11 @@ object Shield {
     /**
      * Document-start JS that applies Shield cosmetic CSS via adoptedStyleSheets / <style>.
      */
-    fun cosmeticScript(): String {
+    val cosmeticScript: String by lazy {
         val genericJson = org.json.JSONObject.quote(genericSlots.joinToString(", ") + " { display: none !important; }")
         val redditJson = org.json.JSONObject.quote(redditSelectors.joinToString(", ") + " { display: none !important; }")
         val googleJson = org.json.JSONObject.quote(googleAdSelectors.joinToString(", ") + " { display: none !important; }")
-        return """
+        """
         (function() {
           var h = location.hostname.toLowerCase();
           var css = $genericJson;
@@ -252,7 +254,7 @@ object Shield {
         })();
     """
 
-    fun isYouTubeHost(host: String?): Boolean = host != null && youtubeHosts.contains(host.lowercase())
+    fun isYouTubeHost(host: String?): Boolean = host != null && matchesDomainSet(host.lowercase(), youtubeDomains)
 
     private fun matchesDomainSet(host: String, set: Set<String>): Boolean {
         if (set.contains(host)) return true

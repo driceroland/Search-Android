@@ -94,23 +94,53 @@ object Address {
         val headEnd = text.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) text.length else it }
         val head = text.substring(0, headEnd)
         if (head.contains('@')) return null
-        val host = head.substringBefore(':')
+        val host = if (head.startsWith('[')) {
+            // IPv6 literal, optionally followed by :port.
+            val close = head.indexOf(']')
+            if (close < 0) return null
+            val rest = head.substring(close + 1)
+            if (rest.isNotEmpty() && !(rest.startsWith(':') && rest.drop(1).all { it.isDigit() })) return null
+            head.substring(0, close + 1)
+        } else {
+            head.substringBefore(':')
+        }
         if (!looksLikeHost(host)) return null
 
-        val local = host.equals("localhost", ignoreCase = true) || host.startsWith("192.168.") || host.startsWith("10.")
-        val candidate = (if (local) "http://" else "https://") + text
+        val candidate = (if (isLocal(host)) "http://" else "https://") + text
         return if (isValidUrlCandidate(candidate)) candidate else null
+    }
+
+    /** Hosts on this device or the local network, which rarely serve HTTPS. */
+    internal fun isLocal(host: String): Boolean {
+        val h = host.lowercase()
+        if (h == "localhost" || h.endsWith(".localhost")) return true
+        if (h.startsWith('[')) {
+            val ip = h.removePrefix("[").removeSuffix("]")
+            return ip == "::1" || ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd")
+        }
+        val octets = ipv4(h) ?: return false
+        val (a, b) = octets
+        return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+    }
+
+    private fun ipv4(host: String): List<Int>? {
+        val labels = host.split('.')
+        if (labels.size != 4) return null
+        val octets = labels.map { label -> label.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toIntOrNull() ?: return null }
+        return octets.takeIf { it.all { n -> n in 0..255 } }
+    }
+
+    private fun isIpv6Literal(host: String): Boolean {
+        if (!host.startsWith('[') || !host.endsWith(']')) return false
+        val ip = host.substring(1, host.length - 1)
+        return ip.count { it == ':' } >= 2 && ip.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' || it == ':' || it == '.' }
     }
 
     internal fun looksLikeHost(host: String): Boolean {
         if (host.equals("localhost", ignoreCase = true)) return true
+        if (isIpv6Literal(host)) return true
+        if (ipv4(host) != null) return true
         val labels = host.split('.')
-        if (labels.size == 4 && labels.all { label ->
-                label.isNotEmpty() && label.all { it.isDigit() } && (label.toIntOrNull() in 0..255)
-            }
-        ) {
-            return true
-        }
         if (labels.size < 2) return false
         val validLabels = labels.all { label ->
             label.isNotEmpty() &&
@@ -135,6 +165,22 @@ object Address {
     fun host(urlString: String): String {
         val host = hostOrNull(urlString) ?: return urlString
         return if (host.startsWith("www.")) host.substring(4) else host
+    }
+
+    /**
+     * The site as an app window's bar names it: [host], plus the port when it isn't the usual one
+     * for the scheme, since another port is another site.
+     */
+    fun site(urlString: String): String {
+        val uri = runCatching { URI(urlString) }.getOrNull() ?: return host(urlString)
+        val host = host(urlString)
+        val port = uri.port
+        val usual = when (uri.scheme?.lowercase()) {
+            "http" -> 80
+            "https" -> 443
+            else -> -1
+        }
+        return if (uri.host != null && port != -1 && port != usual) "$host:$port" else host
     }
 
     fun hostOrNull(urlString: String?): String? {

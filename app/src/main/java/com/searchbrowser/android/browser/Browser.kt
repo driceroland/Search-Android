@@ -1,6 +1,7 @@
 package com.searchbrowser.android.browser
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -36,9 +37,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import com.searchbrowser.android.WebMediaPermissions
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Bookmarks
-import com.searchbrowser.android.data.Choice
 import com.searchbrowser.android.data.DevicePage
 import com.searchbrowser.android.data.DeviceTabs
 import com.searchbrowser.android.data.Downloads
@@ -53,12 +56,14 @@ import com.searchbrowser.android.data.SitePrefs
 import com.searchbrowser.android.data.SiteSearch
 import com.searchbrowser.android.data.Sites
 import com.searchbrowser.android.data.Store
+import com.searchbrowser.android.data.WebApps
 import com.searchbrowser.android.data.Suggestion
 import com.searchbrowser.android.data.Veil
 import com.searchbrowser.android.data.Zap
 import com.searchbrowser.android.data.Zapping
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.tr
+import com.searchbrowser.android.engine.DocumentStartScript
 import com.searchbrowser.android.engine.Dusk
 import com.searchbrowser.android.engine.Reader
 import com.searchbrowser.android.engine.SearchWebView
@@ -175,6 +180,7 @@ class Browser(val appContext: Context) {
     val closed = mutableStateListOf<SessionEntry>()
     val history = History()
     val chrome = ChromeState()
+    val installer = Installer(this)
 
     /** Private tab veils kept in memory only for that tab. */
     private val passingVeils = mutableMapOf<String, MutableList<Veil>>()
@@ -183,11 +189,17 @@ class Browser(val appContext: Context) {
 
     // Activity callbacks (set by MainActivity)
     var onRequestFileChooser: ((ValueCallback<Array<Uri>>, Intent) -> Unit)? = null
+    internal var mediaPermissions: WebMediaPermissions? = null
     var onRequestBiometricUnlock: (() -> Unit)? = null
     var onRequestRuntimePermissions: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
     var onFullscreenChanged: ((Boolean) -> Unit)? = null
     var onShareUrl: ((String, String?) -> Unit)? = null
     var onPrintTab: ((Tab) -> Unit)? = null
+    private var activity: Activity? = null
+
+    /** A window a script opened, not shown until its first address is known (settleArrival). */
+    private class Arrival(val tab: Tab, val openerId: String, val openerUrl: String?)
+    private var arriving: Arrival? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var saveJob: Job? = null
@@ -214,6 +226,35 @@ class Browser(val appContext: Context) {
         restoreSession()
     }
 
+    fun attachActivity(activity: Activity) {
+        val previous = this.activity
+        if (previous != null && previous !== activity) detachActivity(previous)
+        this.activity = activity
+    }
+
+    // The browser model outlives MainActivity, while its WebViews are owned by that Activity.
+    fun detachActivity(activity: Activity) {
+        if (this.activity !== activity) return
+        this.activity = null
+        onRequestFileChooser = null
+        mediaPermissions?.close()
+        mediaPermissions = null
+        pendingPermission?.onDeny?.invoke()
+        onRequestRuntimePermissions = null
+        onRequestBiometricUnlock = null
+        onFullscreenChanged = null
+        onShareUrl = null
+        onPrintTab = null
+        exitFullscreen()
+        zapping = null
+        peekedVeil = null
+        peek?.tab?.close()
+        peek = null
+        arriving?.tab?.close()
+        arriving = null
+        tabs.forEach { it.releaseWebView() }
+    }
+
     private fun restoreSession() {
         val saved = readSession()
         closed.clear()
@@ -229,7 +270,8 @@ class Browser(val appContext: Context) {
 
         val limitMs = Prefs.autoClose.intervalMs
         val now = System.currentTimeMillis()
-        for (entry in saved.tabs) {
+        var restoredActiveIndex = 0
+        for ((savedIndex, entry) in saved.tabs.withIndex()) {
             if (Address.url(entry.url) == null) continue
             if (limitMs != null && entry.pin == null && entry.seenMs != null && now - entry.seenMs > limitMs) {
                 entry.key?.let { Snapshots.remove(it) }
@@ -246,6 +288,7 @@ class Browser(val appContext: Context) {
             tab.icon = Favicons.cached(entry.url)
             if (tab.icon == null) Favicons.prefetch(entry.url)
             tabs.add(tab)
+            if (savedIndex < saved.active) restoredActiveIndex++
         }
 
         if (tabs.isEmpty() || saved.active < 0) {
@@ -254,9 +297,8 @@ class Browser(val appContext: Context) {
             activeId = fresh.id
             editing = Prefs.welcomed
         } else {
-            val idx = saved.active.coerceIn(0, tabs.lastIndex)
+            val idx = restoredActiveIndex.coerceAtMost(tabs.lastIndex)
             activeId = tabs[idx].id
-            wakeTab(tabs[idx])
         }
         Snapshots.prune(tabs.map { it.key }.toSet())
     }
@@ -270,6 +312,7 @@ class Browser(val appContext: Context) {
     fun rest() {
         active?.capture(Dusk.frameIsDark)
         remember(now = true)
+        history.flush()
     }
 
     // MARK: - Tabs
@@ -379,7 +422,7 @@ class Browser(val appContext: Context) {
         }
 
         // Pinned tab resets back to its home URL instead of disappearing.
-        if (tab.pin != null) {
+        if (tab.pin != null && !tab.isPrivate) {
             val home = tab.pinHome ?: tab.address
             val letter = tab.pin
             val pinId = tab.pinId
@@ -418,12 +461,24 @@ class Browser(val appContext: Context) {
         }
 
         if (activeId == tab.id) {
-            val next = tabs[index.coerceAtMost(tabs.lastIndex)]
+            val next = neighbourAfterClosing(index, tab.isPrivate)
             activeId = next.id
-            if (!showingTabs) privateView = next.isPrivate
+            if (!showingTabs || tabs.none { it.isPrivate == privateView }) privateView = next.isPrivate
             wakeTab(next)
         }
         remember()
+    }
+
+    /** The tab that takes over from a closed one at [index]: the nearest in the same mode, else the nearest. */
+    private fun neighbourAfterClosing(index: Int, private: Boolean): Tab {
+        val start = index.coerceAtMost(tabs.lastIndex)
+        for (distance in 0..tabs.size) {
+            val after = start + distance
+            if (after <= tabs.lastIndex && tabs[after].isPrivate == private) return tabs[after]
+            val before = index - 1 - distance
+            if (before >= 0 && tabs[before].isPrivate == private) return tabs[before]
+        }
+        return tabs[start]
     }
 
     private fun bury(tab: Tab) {
@@ -441,7 +496,9 @@ class Browser(val appContext: Context) {
             say("Nothing to reopen")
             return
         }
-        closed.removeAll { it.url == target.url && it.title == target.title }
+        // Reopen one entry; other closings of the same page stay reopenable.
+        val at = closed.indexOfFirst { it === target }.takeIf { it >= 0 } ?: closed.indexOf(target)
+        if (at >= 0) closed.removeAt(at)
         writeClosed(closed.toList())
         val here = active
         if (here != null && here.isBlank && !here.isPrivate) {
@@ -551,12 +608,14 @@ class Browser(val appContext: Context) {
         if (from < 0 || to < 0) return
         if ((tab.pin == null) != (before.pin == null)) return
         val moved = tabs.removeAt(from)
-        val insertAt = if (to > from) to else to
+        // After removal, `before` shifts left by one when it sat after `tab`.
+        val insertAt = if (to > from) to - 1 else to
         tabs.add(insertAt.coerceIn(0, tabs.size), moved)
         remember()
     }
 
     fun pin(tab: Tab) {
+        if (tab.isPrivate) return
         if (tab.pin != null) {
             tab.pin = null
             tab.pinId = null
@@ -619,7 +678,7 @@ class Browser(val appContext: Context) {
         site = null
         val cur = active?.address
         val initial = if (cur != null) {
-            Engine.wordsIn(cur, Prefs.customEngine) ?: Address.pretty(cur)
+            Engine.wordsIn(cur, Prefs.customEngine) ?: cur
         } else ""
         updateTyped(initial)
         holding = false
@@ -691,6 +750,7 @@ class Browser(val appContext: Context) {
         remember()
     }
 
+    /** What a page needs in place before it loads: scripts, desktop mode, text size. */
     private fun prepareLoad(tab: Tab, wv: SearchWebView, url: String) {
         armScripts(tab, url)
         val prefs = Sites.prefs(url)
@@ -699,21 +759,13 @@ class Browser(val appContext: Context) {
         wv.applyTextZoom(tab.textZoom)
     }
 
-    private fun navigateTab(tab: Tab, url: String) {
-        tab.go(
-            url = url,
-            context = appContext,
-            configure = { wv -> configureWebView(tab, wv) },
-            prepareLoad = { wv, u -> prepareLoad(tab, wv, u) },
-        )
+    internal fun navigateTab(tab: Tab, url: String) {
+        tab.go(url, activity) { configureWebView(tab, it) }
     }
 
     private fun wakeTab(tab: Tab) {
-        tab.wake(
-            context = appContext,
-            configure = { wv -> configureWebView(tab, wv) },
-            prepareLoad = { wv, u -> prepareLoad(tab, wv, u) },
-        )
+        val activity = activity ?: return
+        tab.wake(activity) { configureWebView(tab, it) }
     }
 
     /** Never overwrite a pinned tab's address when typing a new search/URL from it. */
@@ -757,9 +809,11 @@ class Browser(val appContext: Context) {
         val open = openTabSuggestions(words)
         val taken = open.map { it.key }.toMutableSet()
         val marked = bookmarkSuggestions(words).filter { taken.add(it.key) }
-        val places = history.suggestions(typed, limit = 4).filter { taken.add(it.key) }
+        // Private tabs don't draw on browsing history, as nothing they do is written to it.
+        val private = active?.isPrivate == true
+        val places = if (private) emptyList() else history.suggestions(typed, limit = 4).filter { taken.add(it.key) }
         offers = (open + marked + places).take(4)
-        ending = history.completion(typed, places)
+        ending = if (private) null else history.completion(typed, places)
         fetchEngineSuggestions(words)
     }
 
@@ -797,7 +851,7 @@ class Browser(val appContext: Context) {
             searches = emptyList()
             return
         }
-        val reqUrl = Prefs.engine.suggestionsUrl(words, custom = Prefs.customSuggest) ?: run {
+        val reqUrl = Prefs.engine.suggestionsUrl(words, Prefs.customSuggest) ?: run {
             searches = emptyList()
             return
         }
@@ -1113,7 +1167,10 @@ class Browser(val appContext: Context) {
     fun restoreAllVeils(tab: Tab) {
         peekedVeil = null
         if (passingVeils.remove(tab.id) != null) passingVeilsRevision++
-        Sites.change(tab.address) { it.withVeils(emptyList()) }
+        // A private tab only edits a site record that already exists; it never starts one.
+        if (!tab.isPrivate || Sites.prefs(tab.address).allVeils.isNotEmpty()) {
+            Sites.change(tab.address) { it.withVeils(emptyList()) }
+        }
         unpeekVeil(tab)
         armScripts(tab, tab.address)
         Feel.tick()
@@ -1122,8 +1179,10 @@ class Browser(val appContext: Context) {
     private fun forgetVeil(selector: String, tab: Tab) {
         if (peekedVeil == selector) peekedVeil = null
         if (passingVeils[tab.id]?.removeAll { it.selector == selector } == true) passingVeilsRevision++
-        Sites.change(tab.address) { prefs ->
-            prefs.withVeils(prefs.allVeils.filterNot { it.selector == selector })
+        if (!tab.isPrivate || Sites.prefs(tab.address).allVeils.any { it.selector == selector }) {
+            Sites.change(tab.address) { prefs ->
+                prefs.withVeils(prefs.allVeils.filterNot { it.selector == selector })
+            }
         }
         unpeekVeil(tab)
         armScripts(tab, tab.address)
@@ -1219,16 +1278,12 @@ class Browser(val appContext: Context) {
 
     fun startPeek(url: String, opener: Tab?) {
         if (peek != null || zapping != null) return
+        val activity = activity ?: return
         val tab = Tab(isPrivate = opener?.isPrivate ?: false)
-        val wv = tab.ensureWebView(appContext) { configureWebView(tab, it, forPeek = true) }
+        val wv = tab.ensureWebView(activity) { configureWebView(tab, it, forPeek = true) }
         wv.isPeekMode = true
         wv.onPeekTap = { keepPeek(behind = false) }
-        tab.go(
-            url = url,
-            context = appContext,
-            configure = { configureWebView(tab, it, forPeek = true) },
-            prepareLoad = { view, u -> prepareLoad(tab, view, u) },
-        )
+        tab.go(url, activity) { configureWebView(tab, it, forPeek = true) }
         clearSelection(opener)
         Feel.nudge()
         peek = PeekState(tab = tab, url = url)
@@ -1270,6 +1325,8 @@ class Browser(val appContext: Context) {
     fun lockPrivateIfNeeded() {
         if (Prefs.lockPrivate && tabs.any { it.isPrivate }) {
             locked = true
+            // Previews would show locked pages; they're retaken once the tabs are seen again.
+            tabs.filter { it.isPrivate }.forEach { it.snapshot = null }
         }
     }
 
@@ -1323,6 +1380,7 @@ class Browser(val appContext: Context) {
 
     val pinDefs: List<PinDef>
         get() = tabs.mapNotNull { tab ->
+            if (tab.isPrivate) return@mapNotNull null
             val letter = tab.pin ?: return@mapNotNull null
             if (tab.pinId == null) tab.pinId = UUID.randomUUID().toString().uppercase()
             val home = tab.pinHome ?: tab.address ?: return@mapNotNull null
@@ -1400,7 +1458,7 @@ class Browser(val appContext: Context) {
                 it.pinName = null
             }
         }
-        val loose = tabs.filter { it.pin == null && !kept.contains(it) }
+        val loose = tabs.filter { tab -> tab.pin == null && kept.none { it === tab } && existingPinned.none { it === tab } }
         tabs.clear()
         tabs.addAll(kept)
         if (!dropping) tabs.addAll(existingPinned)
@@ -1417,30 +1475,35 @@ class Browser(val appContext: Context) {
 
     // MARK: - WebView Configuration & Delegates
 
+    private val onScreen: Boolean
+        get() = (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
+
     fun ensureActiveReady() {
         val tab = active ?: return
-        if (!tab.isBlank && (tab.pendingUrl != null || tab.needsReload)) {
-            wakeTab(tab)
-        }
+        if (tab.needsReload && tab.failure != null) return
+        wakeTab(tab)
     }
 
     internal fun armScripts(tab: Tab, url: String?) {
         val wv = tab.webView ?: return
         val host = Address.hostOrNull(url)
-        val scripts = mutableListOf<String>()
-        scripts.add(LINK_CALLOUT_SCRIPT)
+        val scripts = mutableListOf(DocumentStartScript(LINK_CALLOUT_SCRIPT))
 
         if (Shield.isActiveFor(host)) {
-            scripts.add(Shield.cosmeticScript())
-            scripts.add(YouTubeAds.pageScript(appContext))
-            scripts.add(YouTubeAds.skipperScript(appContext))
+            scripts.add(DocumentStartScript(Shield.cosmeticScript))
+            scripts.add(DocumentStartScript(YouTubeAds.pageScript(appContext), Shield.youtubeOrigins))
+            scripts.add(DocumentStartScript(YouTubeAds.skipperScript(appContext), Shield.youtubeOrigins))
         }
         val duskHost = Dusk.host(url)
-        Dusk.script(appContext, duskHost)?.let { scripts.add(it) }
+        Dusk.script(appContext, duskHost)?.let { scripts.add(DocumentStartScript(it)) }
 
         val css = hidingCss(tab)
         if (css.isNotEmpty()) {
-            scripts.add(Zap.sheetScript("search-hidden", css))
+            scripts.add(DocumentStartScript(Zap.sheetScript("search-hidden", css)))
+        }
+        // Lets a site's own install button work, unless the site is installed already.
+        if (!tab.isPrivate && !wv.isPeekMode && WebApps.covering(url) == null) {
+            scripts.add(DocumentStartScript(Installer.INSTALL_PROMPT_SCRIPT))
         }
 
         wv.setDocumentStartScripts(scripts)
@@ -1472,7 +1535,9 @@ class Browser(val appContext: Context) {
         }
     }
 
-    internal fun configureWebView(tab: Tab, wv: SearchWebView, forPeek: Boolean = false) {
+    private fun configureWebView(tab: Tab, wv: SearchWebView, forPeek: Boolean = false) {
+        wv.onBeforeLoad = { url -> prepareLoad(tab, wv, url) }
+        tab.address?.let { prepareLoad(tab, wv, it) } ?: armScripts(tab, null)
         wv.isZapActive = { zapping?.tabId == tab.id }
 
         wv.addJavascriptInterface(object {
@@ -1500,6 +1565,23 @@ class Browser(val appContext: Context) {
             attachInteractiveCallbacks(tab, wv)
         }
 
+        if (!forPeek && !tab.isPrivate) {
+            wv.addJavascriptInterface(object {
+                @JavascriptInterface
+                fun prompt() {
+                    mainHandler.post {
+                        // Only for the tab on screen, and only right after the person touched it.
+                        val touched = System.currentTimeMillis() - wv.lastTouchMs < 5_000L
+                        if (tab.id == activeId && tab.webView === wv && touched && installer.offer == null) {
+                            installer.offer(tab, fromPage = true)
+                        } else {
+                            wv.evaluateJavascript("window.__searchInstallChoice && window.__searchInstallChoice('dismissed')", null)
+                        }
+                    }
+                }
+            }, "SearchInstallBridge")
+        }
+
         wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
             Downloads.start(
                 context = appContext,
@@ -1521,6 +1603,8 @@ class Browser(val appContext: Context) {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val reqUri = request.url ?: return null
                 if (request.isForMainFrame) return null
+                // Off for the site on screen is off for everything in it, its frames included.
+                if (!Shield.isActiveFor(Address.hostOrNull(tab.address))) return null
                 val referer = request.requestHeaders?.get("Referer") ?: request.requestHeaders?.get("referer")
                 val pageUri = (referer ?: tab.address)?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 if (Shield.shouldBlock(reqUri, pageUri, isForMainFrame = false)) {
@@ -1536,31 +1620,32 @@ class Browser(val appContext: Context) {
                     return true // links inside Peek don't navigate away; tap promotes to full tab
                 }
                 if (scheme !in setOf("http", "https", "about", "data", "blob", "file")) {
-                    // External app links (mailto:, tel:, intent://, etc.)
-                    runCatching {
-                        val intent = if (scheme == "intent") {
-                            Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                        } else {
-                            Intent(Intent.ACTION_VIEW, uri)
-                        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                        appContext.startActivity(intent)
+                    if (arriving?.tab === tab) {
+                        arriving = null
+                        mainHandler.post { tab.close() }
                     }
+                    // External app links (mailto:, tel:, intent://, etc.) only open from a user gesture.
+                    if (!request.hasGesture()) return true
+                    ExternalLinks.open(appContext, uri, view::loadUrl)
                     return true
                 }
                 if (request.isForMainFrame) {
                     val targetUrl = uri.toString()
+                    if (!settleArrival(tab, targetUrl)) return true
                     prepareLoad(tab, wv, targetUrl)
                 }
                 return false
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (!settleArrival(tab, url ?: "about:blank")) return
                 tab.loading = true
                 tab.failure = null
                 tab.reading = false
                 tab.dusked = false
                 tab.duskNative = null
                 wv.setBackgroundColor(Color.TRANSPARENT)
+                tab.hasManifest = false
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     tab.address = url
                     tab.icon = Favicons.cached(url)
@@ -1610,6 +1695,7 @@ class Browser(val appContext: Context) {
                         history.record(url, tab.title)
                     }
                     Favicons.fetch(view, url, tab.isPrivate) { bmp -> tab.icon = bmp }
+                    view.evaluateJavascript(Installer.HAS_MANIFEST_SCRIPT) { found -> tab.hasManifest = found == "true" }
                     val css = hidingCss(tab)
                     if (css.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-hidden", css), null)
                     val shieldCss = Shield.cosmeticCssFor(url)
@@ -1642,20 +1728,28 @@ class Browser(val appContext: Context) {
                 tab.waking = false
                 tab.edgeColor = null
                 tab.bottomEdgeColor = null
-                tab.failure = TabFailure(failingUrl, "The site's secure connection can't be trusted.")
+                tab.failure = TabFailure(failingUrl, tr("The site's secure connection can't be trusted."))
             }
 
+            // Without this, Android ends the whole app when a page's process crashes or is
+            // reclaimed for memory.
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val url = tab.address
                 tab.detachDeadWebView()
                 tab.loading = false
                 tab.waking = false
-                if (tab.id == activeId) {
-                    val reloadUrl = tab.address
-                    if (reloadUrl != null) {
-                        navigateTab(tab, reloadUrl)
-                    }
-                } else {
-                    tab.needsReload = true
+                if (arriving?.tab === tab) arriving = null
+                if (peek?.tab === tab) peek = null
+                if (url == null) return true
+                val now = System.currentTimeMillis()
+                val again = detail.didCrash() && now - tab.crashedMs < 30_000L
+                if (detail.didCrash()) tab.crashedMs = now
+                tab.needsReload = true
+                if (again) {
+                    // The page itself brings it down: say so rather than load it for ever.
+                    tab.failure = TabFailure(url, tr("This page stopped working."))
+                } else if (tab.id == activeId && onScreen) {
+                    wakeTab(tab)
                 }
                 return true
             }
@@ -1684,132 +1778,64 @@ class Browser(val appContext: Context) {
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val activity = activity ?: return false
                 val hit = view.hitTestResult
                 val isAnchor = hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
                     hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
                 val openerUrl = view.url ?: tab.address
-                val openerHost = Address.hostOrNull(openerUrl)
-
-                // Real link clicks (<a target="_blank">) and sized dialogs always open.
-                // Script-driven window.open() pop-ups are intercepted when Shield is active on the site.
-                if (Shield.isActiveFor(openerHost) && !isDialog && !isAnchor) {
-                    if (!isUserGesture) {
-                        say("Pop-up blocked")
-                        return false
-                    }
-                    // Inspect the script-opened target URL before promoting to a real tab.
-                    val probe = WebView(appContext)
-                    probe.webViewClient = object : WebViewClient() {
-                        private var handled = false
-                        override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
-                            if (handled) return true
-                            handled = true
-                            val targetUrl = req.url?.toString()
-                            v.stopLoading()
-                            v.destroy()
-                            if (targetUrl != null && isPopUnder(targetUrl, openerUrl, isUserGesture = true)) {
-                                say("Pop-up blocked", actionLabel = "Open") {
-                                    openUrlInTab(targetUrl, private = tab.isPrivate, behind = false)
-                                }
-                            } else if (!targetUrl.isNullOrBlank() && targetUrl != "about:blank") {
-                                openUrlInTab(targetUrl, private = tab.isPrivate, behind = false)
-                            }
-                            return true
-                        }
-                    }
-                    mainHandler.postDelayed({
-                        runCatching {
-                            probe.stopLoading()
-                            probe.destroy()
-                        }
-                    }, 3000L)
-                    transport.webView = probe
-                    resultMsg.sendToTarget()
-                    return true
+                // A tapped link and a sized window (a sign-in, a payment) always open. Any other
+                // window a script asks for is held back until its address is known.
+                val held = Shield.isActiveFor(Address.hostOrNull(openerUrl)) && !isDialog && !isAnchor
+                if (held && !isUserGesture) {
+                    say("Pop-up blocked")
+                    return false
                 }
 
-                active?.capture(Dusk.frameIsDark)
                 val child = Tab(isPrivate = tab.isPrivate)
-                val childWv = child.ensureWebView(appContext) { configureWebView(child, it) }
-                val insertAt = (tabs.indexOfFirst { it.id == tab.id }.takeIf { it >= 0 }?.plus(1) ?: tabs.size)
-                    .coerceAtMost(tabs.size)
-                tabs.add(insertAt, child)
-                activeId = child.id
-                privateView = child.isPrivate
-                chrome.unfold()
+                val childWv = child.ensureWebView(activity) { configureWebView(child, it) }
+                if (held) {
+                    arriving?.tab?.close()
+                    arriving = Arrival(child, openerId = tab.id, openerUrl = openerUrl)
+                    // Nothing loaded: the page is writing into the window itself.
+                    mainHandler.postDelayed({ settleArrival(child, null) }, 1500L)
+                } else {
+                    showWindow(child, openerId = tab.id)
+                }
                 transport.webView = childWv
                 resultMsg.sendToTarget()
-                remember()
                 return true
             }
 
             override fun onCloseWindow(window: WebView?) {
+                if (arriving?.tab === tab) {
+                    arriving = null
+                    mainHandler.post { tab.close() }
+                    return
+                }
                 close(tab)
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                val originUrl = request.origin?.toString()
-                val host = Address.host(originUrl ?: "")
-                val prefs = Sites.prefs(originUrl)
-                val resources = request.resources
-                val decisions = resources.map { res ->
-                    when (res) {
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> prefs.camera ?: Choice.ASK
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> prefs.microphone ?: Choice.ASK
-                        else -> Choice.ASK
-                    }
+                val owner = activity
+                val isCurrent = {
+                    owner != null && !owner.isFinishing && !owner.isDestroyed &&
+                        activity === owner && tab.webView === wv &&
+                        tab.id == activeId && !wv.isPeekMode && (!tab.isPrivate || !locked)
                 }
-                val osPerms = buildList {
-                    if (resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) add(Manifest.permission.CAMERA)
-                    if (resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) add(Manifest.permission.RECORD_AUDIO)
-                }.toTypedArray()
+                val handler = mediaPermissions
+                if (handler == null || !isCurrent()) request.deny() else handler.request(request, isCurrent)
+            }
 
-                fun grantWithOs() {
-                    if (osPerms.isEmpty()) {
-                        request.grant(resources)
-                        return
-                    }
-                    val requester = onRequestRuntimePermissions
-                    if (requester == null) {
-                        request.deny()
-                        return
-                    }
-                    requester(osPerms) { granted ->
-                        if (granted) request.grant(resources) else request.deny()
-                    }
-                }
-
-                when {
-                    decisions.any { it == Choice.DENY } -> request.deny()
-                    decisions.all { it == Choice.ALLOW } -> grantWithOs()
-                    else -> {
-                        val wantsCam = resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-                        val wantsMic = resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-                        val what = when {
-                            wantsCam && wantsMic -> tr("camera and microphone")
-                            wantsCam -> tr("camera")
-                            wantsMic -> tr("microphone")
-                            else -> tr("device permissions")
-                        }
-                        pendingPermission?.onDeny?.invoke()
-                        pendingPermission = SitePermissionPrompt(
-                            host = host.ifBlank { originUrl ?: "" },
-                            message = tr("Allow %s to use your %s?", host.ifBlank { originUrl ?: "" }, what),
-                            onAllow = {
-                                pendingPermission = null
-                                grantWithOs()
-                            },
-                            onDeny = {
-                                pendingPermission = null
-                                request.deny()
-                            },
-                        )
-                    }
-                }
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                mediaPermissions?.cancel(request)
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
                 if (callback == null) return
+                if (tab.id != activeId || wv.isPeekMode || (tab.isPrivate && locked)) {
+                    callback.invoke(origin, false, false)
+                    return
+                }
                 val host = Address.host(origin ?: "").ifBlank { origin ?: "" }
                 pendingPermission?.onDeny?.invoke()
                 pendingPermission = SitePermissionPrompt(
@@ -1821,7 +1847,12 @@ class Browser(val appContext: Context) {
                         if (requester == null) {
                             callback.invoke(origin, false, false)
                         } else {
-                            requester(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)) { granted ->
+                            requester(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ),
+                            ) { granted ->
                                 callback.invoke(origin, granted, false)
                             }
                         }
@@ -1870,6 +1901,36 @@ class Browser(val appContext: Context) {
         return true
     }
 
+    /**
+     * The first address of a window a script opened. False when it is an ad's pop-under, which is
+     * dropped. The window stays the page's own, so a sign-in can still report back to its opener.
+     */
+    private fun settleArrival(tab: Tab, url: String?): Boolean {
+        val arrival = arriving?.takeIf { it.tab === tab } ?: return true
+        if (url == "about:blank") return true
+        arriving = null
+        if (url != null && isPopUnder(url, arrival.openerUrl, isUserGesture = true)) {
+            mainHandler.post { tab.close() }
+            say("Pop-up blocked", actionLabel = "Open") {
+                openUrlInTab(url, private = tab.isPrivate, behind = false)
+            }
+            return false
+        }
+        showWindow(tab, arrival.openerId)
+        return true
+    }
+
+    private fun showWindow(child: Tab, openerId: String) {
+        active?.capture(Dusk.frameIsDark)
+        val insertAt = (tabs.indexOfFirst { it.id == openerId }.takeIf { it >= 0 }?.plus(1) ?: tabs.size)
+            .coerceAtMost(tabs.size)
+        tabs.add(insertAt, child)
+        activeId = child.id
+        privateView = child.isPrivate
+        chrome.unfold()
+        remember()
+    }
+
     private fun isPopUnder(targetUrl: String?, openerUrl: String?, isUserGesture: Boolean): Boolean {
         if (!isUserGesture) return true
         val target = targetUrl ?: return false
@@ -1888,15 +1949,15 @@ class Browser(val appContext: Context) {
 
     private fun friendlyError(code: Int, fallback: String?): String {
         if (fallback?.contains("ERR_INTERNET_DISCONNECTED", ignoreCase = true) == true) {
-            return "You're offline."
+            return tr("You're offline.")
         }
         return when (code) {
-            WebViewClient.ERROR_HOST_LOOKUP -> "This site can't be found. Check the address."
-            WebViewClient.ERROR_TIMEOUT -> "The site took too long to answer."
-            WebViewClient.ERROR_CONNECT -> "The site isn't answering."
-            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "The site's secure connection can't be trusted."
-            WebViewClient.ERROR_IO -> "You're offline."
-            else -> fallback?.takeIf { it.isNotBlank() } ?: "Could not load this page."
+            WebViewClient.ERROR_HOST_LOOKUP -> tr("This site can't be found. Check the address.")
+            WebViewClient.ERROR_TIMEOUT -> tr("The site took too long to answer.")
+            WebViewClient.ERROR_CONNECT -> tr("The site isn't answering.")
+            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> tr("The site's secure connection can't be trusted.")
+            WebViewClient.ERROR_IO -> tr("You're offline.")
+            else -> fallback?.takeIf { it.isNotBlank() } ?: tr("Could not load this page.")
         }
     }
 

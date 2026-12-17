@@ -31,6 +31,10 @@ object Prefs {
         private set
     var customEngine by mutableStateOf("")
         private set
+    /**
+     * Where a custom engine's suggestions come from: an https address with %s where
+     * the words go. Empty, and it has none. Synced as SharedSettings.suggest.
+     */
     var customSuggest by mutableStateOf("")
         private set
     var reloadButton by mutableStateOf(false)

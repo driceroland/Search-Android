@@ -40,6 +40,8 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ViewSidebar
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
@@ -66,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -290,6 +293,11 @@ fun PillBar(
             }
 
             // Center Pill Capsule
+            // The drag handler outlives recompositions, so it reads the latest callbacks through these.
+            val currentWalk by rememberUpdatedState(onWalk)
+            val currentWalked by rememberUpdatedState(onWalked)
+            val currentLift by rememberUpdatedState(onLift)
+            val currentLifted by rememberUpdatedState(onLifted)
             Box(modifier = Modifier.weight(1f)) {
                 GlassSurface(
                     shape = CircleShape,
@@ -309,16 +317,16 @@ fun PillBar(
                                 },
                                 onDragEnd = {
                                     when (axis) {
-                                        PillDragAxis.WALK -> onWalked(totalDx, lastDx * 30f)
-                                        PillDragAxis.LIFT -> onLifted(totalDy, lastDy * 30f)
+                                        PillDragAxis.WALK -> currentWalked(totalDx, lastDx * 30f)
+                                        PillDragAxis.LIFT -> currentLifted(totalDy, lastDy * 30f)
                                         else -> Unit
                                     }
                                     axis = PillDragAxis.NONE
                                 },
                                 onDragCancel = {
                                     when (axis) {
-                                        PillDragAxis.WALK -> onWalked(0f, 0f)
-                                        PillDragAxis.LIFT -> onLifted(0f, 0f)
+                                        PillDragAxis.WALK -> currentWalked(0f, 0f)
+                                        PillDragAxis.LIFT -> currentLifted(0f, 0f)
                                         else -> Unit
                                     }
                                     axis = PillDragAxis.NONE
@@ -342,11 +350,11 @@ fun PillBar(
                                     when (axis) {
                                         PillDragAxis.WALK -> {
                                             change.consume()
-                                            onWalk(totalDx)
+                                            currentWalk(totalDx)
                                         }
                                         PillDragAxis.LIFT -> {
                                             change.consume()
-                                            onLift(totalDy)
+                                            currentLift(totalDy)
                                         }
                                         else -> Unit
                                     }
@@ -840,7 +848,7 @@ fun HeldMenu(
                 HeldTile(
                     icon = if (tab.pin != null) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                     title = tr(if (tab.pin != null) "Unpin" else "Pin"),
-                    enabled = !tab.isBlank,
+                    enabled = !tab.isBlank && !tab.isPrivate,
                     onClick = { Feel.tick(); browser.pin(tab); onDismiss() },
                     modifier = Modifier.weight(1f),
                 )
@@ -975,6 +983,14 @@ fun HeldMenu(
                         onClick = { Feel.tick(); onDismiss(); browser.siteSheet = true },
                     )
                     HeldDivider()
+                    if (!tab.isPrivate) {
+                        HeldRow(
+                            icon = if (tab.hasManifest) Icons.Rounded.InstallMobile else Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                            title = tr(if (tab.hasManifest) "Install App" else "Add to Home Screen"),
+                            onClick = { Feel.tick(); onDismiss(); browser.installer.offer(tab) },
+                        )
+                        HeldDivider()
+                    }
                     HeldRow(
                         icon = Icons.Rounded.Print,
                         title = tr("Print / Save as PDF"),

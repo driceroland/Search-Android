@@ -1,5 +1,6 @@
 package com.searchbrowser.android.ui
 
+import androidx.compose.material.icons.rounded.Lock
 import com.searchbrowser.android.design.tr
 
 import android.view.ViewGroup
@@ -195,7 +196,7 @@ fun PageView(
                 onRetry = {
                     Feel.tick()
                     tab.failure = null
-                    tab.go(failure.url, browser.appContext, { browser.configureWebView(tab, it) })
+                    browser.navigateTab(tab, failure.url)
                 },
             )
         }
@@ -223,7 +224,7 @@ fun PageView(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = tr("Reload"),
+                    contentDescription = tr("Pull to refresh"),
                     tint = colors.ink,
                     modifier = Modifier.size(18.dp).align(Alignment.Center),
                 )
@@ -239,6 +240,7 @@ fun PageView(
 fun TabSnapshotCard(
     tab: Tab?,
     modifier: Modifier = Modifier,
+    hidden: Boolean = false,
 ) {
     val colors = Palette.current
     Box(
@@ -248,7 +250,9 @@ fun TabSnapshotCard(
         contentAlignment = Alignment.Center,
     ) {
         val snap = tab?.snapshot
-        if (snap != null) {
+        if (hidden) {
+            Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.muted, modifier = Modifier.size(28.dp))
+        } else if (snap != null) {
             Image(
                 bitmap = remember(snap) { snap.asImageBitmap() },
                 contentDescription = null,
@@ -499,7 +503,7 @@ fun FindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Previous",
+                    contentDescription = tr("Previous"),
                     tint = if (browser.findTotalMatches > 0) colors.ink else colors.off,
                 )
             }
@@ -510,7 +514,7 @@ fun FindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Next",
+                    contentDescription = tr("Next"),
                     tint = if (browser.findTotalMatches > 0) colors.ink else colors.off,
                 )
             }
@@ -521,7 +525,7 @@ fun FindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close Find",
+                    contentDescription = tr("Close Find"),
                     tint = colors.ink,
                 )
             }

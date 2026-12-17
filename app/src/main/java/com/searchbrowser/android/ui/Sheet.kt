@@ -774,7 +774,7 @@ fun SwipeableTabLine(
                         if (shiftAnim.value < -reach) {
                             Feel.tick()
                             browser.close(tab)
-                        } else if (shiftAnim.value > reach) {
+                        } else if (!tab.isPrivate && shiftAnim.value > reach) {
                             Feel.nudge()
                             browser.pin(tab)
                         }
@@ -785,7 +785,9 @@ fun SwipeableTabLine(
                     },
                     onHorizontalDrag = { _, dragAmount ->
                         if (!draggingReorder) {
-                            val next = shiftAnim.value + dragAmount
+                            val dragged = shiftAnim.value + dragAmount
+                            // A private tab can't be pinned, so it doesn't go that way.
+                            val next = if (tab.isPrivate) dragged.coerceAtMost(0f) else dragged
                             val nowCrossed = abs(next) > reach
                             if (nowCrossed != crossed) {
                                 crossed = nowCrossed
@@ -1150,10 +1152,12 @@ private fun TabContextMenu(
     onDismiss: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(
-            text = { Text(tr(if (tab.pin != null) "Unpin" else "Pin")) },
-            onClick = { onDismiss(); browser.pin(tab) },
-        )
+        if (!tab.isPrivate) {
+            DropdownMenuItem(
+                text = { Text(tr(if (tab.pin != null) "Unpin" else "Pin")) },
+                onClick = { onDismiss(); browser.pin(tab) },
+            )
+        }
         if (browser.canMoveTab(tab, -1)) {
             DropdownMenuItem(
                 text = { Text(tr("Move Earlier")) },
