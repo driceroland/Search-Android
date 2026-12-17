@@ -93,6 +93,9 @@ class Tab(
     var pinHome: String? = null
     var pinName: String? = null
 
+    /** The tab whose link or script opened this one: Back from its first page returns there. */
+    var openerId: String? = null
+
     var reading by mutableStateOf(false)
     var dusked by mutableStateOf(false)
     var duskNative: Boolean? = null
