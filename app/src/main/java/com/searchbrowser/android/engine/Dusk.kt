@@ -114,7 +114,14 @@ object Dusk {
         return "($engine)(${configJson(host, light = light)});"
     }
 
-    fun update(context: Context, host: String?): String = script(context, host) ?: LET_GO
+    /** Automatic Dusk follows each document's own colors, not the last URL on its host. */
+    fun documentScript(context: Context, host: String?): String? {
+        if (host == null || !shouldMeasureDuskDocument(active, frameIsDark, sites[host])) return null
+        val engine = JsAssets.load(context, "dusk_engine.js")
+        return "($engine)(${configJson(host, measureDocument = true)});"
+    }
+
+    fun update(context: Context, host: String?): String = documentScript(context, host) ?: LET_GO
 
     fun forced(context: Context, host: String, enable: Boolean): String {
         return if (enable) {
@@ -127,8 +134,8 @@ object Dusk {
 
     const val LET_GO = "window.__officeDusk && window.__officeDusk.update({ on: false });"
 
-    private fun configJson(host: String, light: Boolean = false, chosen: Boolean? = null): String {
-        val known: Boolean? = if (light) false else seen[host]
+    private fun configJson(host: String, light: Boolean = false, chosen: Boolean? = null, measureDocument: Boolean = false): String {
+        val known: Boolean? = if (measureDocument) null else if (light) false else seen[host]
         val choice = chosen ?: sites[host]
         return JSONObject().apply {
             put("on", true)
