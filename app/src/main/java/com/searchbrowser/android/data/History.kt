@@ -19,6 +19,7 @@ data class Suggestion(
     val isSearch: Boolean = false,
 ) {
     val id: String get() = (if (tabId != null) "tab:" else if (isSearch) "search:" else "") + key
+    val fillText: String get() = if (isSearch) "$key " else url
 }
 
 @Serializable
