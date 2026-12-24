@@ -28,7 +28,15 @@ data class Visit(
     var title: String,
     var count: Int,
     var lastMs: Long,
-)
+) {
+    /** The display key can group different URLs. Keep the latest title and URL together. */
+    internal fun revisited(url: String, title: String, now: Long): Visit = copy(
+        url = url,
+        title = title.ifEmpty { if (url == this.url) this.title else "" },
+        count = count + 1,
+        lastMs = now,
+    )
+}
 
 /**
  * Frecency-ranked browsing history matching History.swift.
@@ -62,9 +70,7 @@ class History {
 
         val existing = visits[key]
         if (existing != null) {
-            existing.count += 1
-            existing.lastMs = now
-            if (title.isNotEmpty()) existing.title = title
+            visits[key] = existing.revisited(url, title, now)
         } else {
             visits[key] = Visit(url, key, title, 1, now)
         }
