@@ -87,16 +87,7 @@ class History {
             .map { it.first }
     }
 
-    fun completion(typed: String, options: List<Suggestion>): String? {
-        val lower = typed.lowercase()
-        if (lower.isEmpty()) return null
-        val single = lower.length == 1
-        val candidates = if (single) options.take(1) else options
-        val hit = candidates.firstOrNull { it.key.startsWith(lower) } ?: return null
-        val rest = hit.key.drop(lower.length)
-        if (single && (hit.key.contains('/') || Address.url(typed + rest) == null)) return null
-        return rest.ifEmpty { null }
-    }
+    fun completion(typed: String, options: List<Suggestion>): String? = historyCompletion(typed, options)
 
     fun top(limit: Int): List<Suggestion> {
         val now = System.currentTimeMillis()
