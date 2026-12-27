@@ -1450,7 +1450,9 @@ class Browser(val appContext: Context) {
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     tab.hasCommittedPage = true
                     tab.address = url
-                    if (!tab.isPrivate) {
+                    // WebView can also finish a main-frame network error page.
+                    // Do not let a failed attempt replace a previously useful history destination.
+                    if (!tab.isPrivate && tab.failure == null) {
                         history.record(url, tab.title)
                     }
                     Favicons.fetch(view, url, tab.isPrivate) { bmp -> tab.icon = bmp }
