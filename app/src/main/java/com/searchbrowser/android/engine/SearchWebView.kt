@@ -20,6 +20,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.searchbrowser.android.data.Prefs
+import com.searchbrowser.android.data.Store
 import com.searchbrowser.android.design.Feel
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -116,7 +117,8 @@ class SearchWebView(
         // Isolated cookie/storage profile for Private Tabs on modern Android WebView
         if (isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             runCatching {
-                WebViewCompat.setProfile(this, PRIVATE_PROFILE_NAME)
+                WebViewCompat.setProfile(this, privateProfileName)
+                Store.prefs.edit().putBoolean(PRIVATE_LEFTOVERS, true).apply()
             }
         }
 
@@ -129,7 +131,8 @@ class SearchWebView(
             setSupportMultipleWindows(true)
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
-            allowContentAccess = true
+            // Pages have no business with other apps' content:// addresses; picked files don't need it.
+            allowContentAccess = false
             builtInZoomControls = true
             displayZoomControls = false
             useWideViewPort = true
@@ -477,7 +480,16 @@ class SearchWebView(
     }
 
     companion object {
-        const val PRIVATE_PROFILE_NAME = "SearchPrivateProfile"
+        private const val PRIVATE_PROFILE_PREFIX = "SearchPrivateProfile"
+        private const val PRIVATE_LEFTOVERS = "private.leftovers"
+
+        /**
+         * The profile of the private tabs open now. WebView can't delete a profile once it has been
+         * used in this process, so each private session gets its own and never sees an earlier one's.
+         */
+        private var privateProfileName = newPrivateProfileName()
+
+        private fun newPrivateProfileName() = PRIVATE_PROFILE_PREFIX + java.util.UUID.randomUUID().toString().replace("-", "")
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -493,14 +505,39 @@ class SearchWebView(
             if (!isPrivate || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 return runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
             }
-            return runCatching { ProfileStore.getInstance().getProfile(PRIVATE_PROFILE_NAME)?.cookieManager }.getOrNull()
+            return runCatching { ProfileStore.getInstance().getProfile(privateProfileName)?.cookieManager }.getOrNull()
         }
 
+        /**
+         * Ends the private session, once its tabs are closed: what its sites stored is cleared now,
+         * and the emptied profile's files go at the next start ([deletePrivateLeftovers]).
+         */
         fun clearPrivateProfile() {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                runCatching {
-                    ProfileStore.getInstance().deleteProfile(PRIVATE_PROFILE_NAME)
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+            if (!Store.prefs.getBoolean(PRIVATE_LEFTOVERS, true)) return
+            val ended = privateProfileName
+            privateProfileName = newPrivateProfileName()
+            runCatching {
+                ProfileStore.getInstance().getProfile(ended)?.let { profile ->
+                    profile.cookieManager.removeAllCookies(null)
+                    profile.cookieManager.flush()
+                    profile.webStorage.deleteAllData()
+                    profile.geolocationPermissions.clearAll()
                 }
+            }
+        }
+
+        /**
+         * Deletes the profiles of earlier private sessions, also those cut short when Android ended
+         * the app. Call at start, before any private tab: a profile in use can't be deleted.
+         */
+        fun deletePrivateLeftovers() {
+            if (!Store.prefs.getBoolean(PRIVATE_LEFTOVERS, true)) return
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+            runCatching {
+                val store = ProfileStore.getInstance()
+                store.allProfileNames.filter { it.startsWith(PRIVATE_PROFILE_PREFIX) }.forEach { store.deleteProfile(it) }
+                Store.prefs.edit().putBoolean(PRIVATE_LEFTOVERS, false).apply()
             }
         }
     }

@@ -11,6 +11,7 @@ import com.searchbrowser.android.data.Wallpaper
 import com.searchbrowser.android.data.WebApps
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.engine.Dusk
+import com.searchbrowser.android.engine.SearchWebView
 import com.searchbrowser.android.engine.Shield
 
 class SearchApplication : Application() {
@@ -30,6 +31,7 @@ class SearchApplication : Application() {
         Wallpaper.init()
         WebApps.init()
 
+        SearchWebView.deletePrivateLeftovers()
         browser = Browser(this)
     }
 }
