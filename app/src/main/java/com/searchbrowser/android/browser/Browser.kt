@@ -1068,27 +1068,19 @@ class Browser(val appContext: Context) {
             if (tab.isBlank) continue
             armScripts(tab, tab.address)
             val host = Dusk.host(tab.address)
-            if (Dusk.unsure(host)) {
-                duskLook(tab)
-            } else {
-                tab.webView?.evaluateJavascript(Dusk.update(appContext, host), null)
-            }
+            tab.webView?.evaluateJavascript(Dusk.update(appContext, host), null)
         }
     }
 
     private fun duskLook(tab: Tab) {
         val wv = tab.webView ?: return
-        val url = wv.url ?: return
-        val host = Dusk.host(url) ?: return
-        if (!Dusk.unsure(host) || tab.dusked) return
-        val isDark = Dusk.look(wv) ?: return
-        if (wv.url != url || !Dusk.unsure(host)) return
-        tab.duskNative = isDark
-        if (!tab.isPrivate) Dusk.saw(host, isDark)
-        if (!isDark) {
-            val script = Dusk.script(appContext, host, light = true) ?: return
-            wv.evaluateJavascript(script, null)
-        }
+        val host = Dusk.host(wv.url) ?: return
+        if (tab.dusked || tab.duskNative != null || tab.failure != null) return
+        if (!wv.isAttachedToWindow || wv.width <= 0 || wv.height <= 0) return
+        // Document-start registration can miss the current navigation. The same
+        // idempotent engine measures this committed document, including a native
+        // dark page on a host where a previous page happened to be light.
+        Dusk.documentScript(appContext, host)?.let { wv.evaluateJavascript(it, null) }
     }
 
     internal fun onDuskMessage(tab: Tab, jsonStr: String) {
@@ -1304,7 +1296,7 @@ class Browser(val appContext: Context) {
             scripts.add(YouTubeAds.skipperScript(appContext))
         }
         val duskHost = Dusk.host(url)
-        Dusk.script(appContext, duskHost)?.let { scripts.add(it) }
+        Dusk.documentScript(appContext, duskHost)?.let { scripts.add(it) }
 
         val css = hidingCss(tab)
         if (css.isNotEmpty()) {
@@ -1427,6 +1419,7 @@ class Browser(val appContext: Context) {
                 tab.canGoBack = view.canGoBack()
                 tab.canGoForward = view.canGoForward()
                 tab.duskNative = null
+                tab.dusked = false
                 remember()
             }
 
