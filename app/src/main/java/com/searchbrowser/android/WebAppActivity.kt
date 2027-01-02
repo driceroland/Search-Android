@@ -14,6 +14,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.Manifest
+import android.content.pm.PackageManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
@@ -30,6 +32,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeOut
@@ -80,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -96,6 +100,7 @@ import com.searchbrowser.android.browser.WebAppShares
 import com.searchbrowser.android.browser.Tab
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Downloads
+import com.searchbrowser.android.data.OutsideFiles
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.data.Store
 import com.searchbrowser.android.data.WebApp
@@ -149,7 +154,15 @@ class WebAppActivity : AppCompatActivity() {
     private val fileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val cb = fileUploadCallback
         fileUploadCallback = null
-        cb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+        val picked = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            ?.filter { OutsideFiles.accepts(it.scheme, it.authority, packageName) }
+        cb?.onReceiveValue(picked?.takeIf { it.isNotEmpty() }?.toTypedArray())
+    }
+
+    private var locationDialog: AlertDialog? = null
+    private var locationAnswer: ((Boolean) -> Unit)? = null
+    private val locationLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        locationAnswer?.invoke(results.values.any { it })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -443,9 +456,9 @@ class WebAppActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                if (isPopup) popupUrl = url else {
+                if (isPopup) popupUrl = view.url else {
                     loading = true
-                    currentUrl = url
+                    currentUrl = view.url
                     pageTheme = null
                 }
             }
@@ -457,19 +470,20 @@ class WebAppActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                // The page on screen: a load that was stopped also "finishes", under its own address.
                 if (isPopup) {
-                    popupUrl = url
+                    popupUrl = view.url
                     return
                 }
                 loading = false
-                currentUrl = url
+                currentUrl = view.url
                 canGoBack = view.canGoBack()
                 watchPage(view)
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                if (isPopup) popupUrl = url else {
-                    currentUrl = url
+                if (isPopup) popupUrl = view.url else {
+                    currentUrl = view.url
                     canGoBack = view.canGoBack()
                     sampleEdges(view)
                 }
@@ -529,7 +543,11 @@ class WebAppActivity : AppCompatActivity() {
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-                callback?.invoke(origin, true, false)
+                askLocation(origin, callback ?: return)
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                locationAnswer?.invoke(false)
             }
 
             override fun onShowFileChooser(
@@ -556,6 +574,35 @@ class WebAppActivity : AppCompatActivity() {
             }
         }
         return view
+    }
+
+    /** Asks as the browser does, naming the site: an app's page can hold frames from others. */
+    private fun askLocation(origin: String?, callback: GeolocationPermissions.Callback) {
+        locationAnswer?.invoke(false)
+        if (origin.isNullOrBlank() || isFinishing || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            callback.invoke(origin, false, false)
+            return
+        }
+        locationAnswer = { allowed ->
+            locationAnswer = null
+            locationDialog?.dismiss()
+            locationDialog = null
+            callback.invoke(origin, allowed, false)
+        }
+        val wanted = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        locationDialog = AlertDialog.Builder(this)
+            .setMessage(tr("Allow %s to use your location?", Address.site(origin)))
+            .setPositiveButton(tr("Allow")) { _, _ ->
+                locationDialog = null
+                if (wanted.any { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) {
+                    locationAnswer?.invoke(true)
+                } else {
+                    locationLauncher.launch(wanted)
+                }
+            }
+            .setNegativeButton(tr("Deny")) { _, _ -> locationAnswer?.invoke(false) }
+            .setOnCancelListener { locationAnswer?.invoke(false) }
+            .show()
     }
 
     /** Follows the page's theme-color as it changes, and samples its edges for the system bars. */
@@ -627,7 +674,7 @@ class WebAppActivity : AppCompatActivity() {
                     .put("start", app.startUrl)
                     .put("fields", org.json.JSONArray(fields.map { org.json.JSONArray(listOf(it.first, it.second)) }))
                     .put("files", org.json.JSONArray(files))
-                val html = SHARE_PAGE.replace("__DATA__", data.toString().replace("</", "<\\/"))
+                val html = SHARE_PAGE.replace("__DATA__", data.toString().replace("<", "\\u003c"))
                 val base = target.action.substringBefore('#')
                 view.loadDataWithBaseURL(base, html, "text/html", "utf-8", "$base#$SHARE_MARK")
             }
@@ -722,7 +769,6 @@ class WebAppActivity : AppCompatActivity() {
         if (System.currentTimeMillis() - app.checkedMs < REFRESH_EVERY_MS) return
         val installed = app
         val cookies = runCatching { CookieManager.getInstance().getCookie(manifestUrl) }.getOrNull()
-        val host = Uri.parse(manifestUrl).host
         Store.ioScope.launch {
             val text = WebAppIcons.fetchText(manifestUrl, cookies) ?: return@launch
             val manifest = WebAppManifests.parse(text, manifestUrl, installed.startUrl) ?: return@launch
@@ -738,7 +784,7 @@ class WebAppActivity : AppCompatActivity() {
             )
             WebApps.save(updated)
             val best = WebAppManifests.iconCandidates(manifest, WebAppManifests.PageHints()).firstOrNull { it.size >= 144 }
-            val bmp = best?.let { WebAppIcons.fetch(it.url, cookies.takeIf { _ -> Uri.parse(it.url).host == host }) }
+            val bmp = best?.let { WebAppIcons.fetch(it.url, cookies.takeIf { _ -> WebAppManifests.sharesCookies(it.url, manifestUrl) }) }
             val rendered = bmp?.let { WebAppIcons.render(it, best.maskable, updated.themeColor) }
             if (rendered != null) {
                 val bytes = ByteArrayOutputStream().also { rendered.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -785,6 +831,7 @@ class WebAppActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         webMediaPermissions.close()
+        locationAnswer?.invoke(false)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
         closePopup()

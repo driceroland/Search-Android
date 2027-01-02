@@ -5,17 +5,21 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -101,12 +105,7 @@ class SearchWebView(
     private var currentZoomScale: Float = density
 
     val profileCookieManager: CookieManager
-        get() {
-            if (isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                runCatching { return WebViewCompat.getProfile(this).cookieManager }
-            }
-            return CookieManager.getInstance()
-        }
+        get() = if (isPrivate) WebViewCompat.getProfile(this).cookieManager else CookieManager.getInstance()
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
@@ -114,12 +113,12 @@ class SearchWebView(
         isVerticalScrollBarEnabled = true
         isHorizontalScrollBarEnabled = false
 
-        // Isolated cookie/storage profile for Private Tabs on modern Android WebView
-        if (isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching {
-                WebViewCompat.setProfile(this, privateProfileName)
-                Store.prefs.edit().putBoolean(PRIVATE_LEFTOVERS, true).apply()
-            }
+        // Private tabs have cookies and storage of their own. Never caught: a private page that can't
+        // have them must not load with the normal ones. Browser doesn't open any without
+        // [privateSupported].
+        if (isPrivate) {
+            Store.prefs.edit().putBoolean(PRIVATE_LEFTOVERS, true).apply()
+            WebViewCompat.setProfile(this, privateProfileName)
         }
 
         defaultUserAgent = browserUserAgent(settings.userAgentString)
@@ -194,6 +193,25 @@ class SearchWebView(
     override fun loadUrl(url: String) {
         onBeforeLoad?.invoke(url)
         super.loadUrl(url)
+    }
+
+    /**
+     * Lets page scripts call `window.[name].postMessage(text)`. Every page and frame sees the
+     * object, so unless [anyFrame], only the page itself is listened to, never a frame in it.
+     */
+    fun listen(name: String, anyFrame: Boolean = false, onMessage: (text: String, origin: Uri, isPage: Boolean) -> Unit) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        WebViewCompat.addWebMessageListener(this, name, setOf("*")) { _, message, origin, isPage, _ ->
+            val text = message.takeIf { it.type == WebMessageCompat.TYPE_STRING }?.data
+            if (text != null && (isPage || anyFrame)) onMessage(text, origin, isPage)
+        }
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs)
+        // The keyboard shouldn't learn what is typed in a private page.
+        if (isPrivate) outAttrs.imeOptions = outAttrs.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        return connection
     }
 
     fun captureSnapshot(fillColor: Int): Bitmap? {
@@ -489,6 +507,10 @@ class SearchWebView(
          */
         private var privateProfileName = newPrivateProfileName()
 
+        /** Whether this phone's WebView can keep private tabs' cookies and storage apart. */
+        val privateSupported: Boolean
+            get() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
         private fun newPrivateProfileName() = PRIVATE_PROFILE_PREFIX + java.util.UUID.randomUUID().toString().replace("-", "")
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -502,7 +524,7 @@ class SearchWebView(
          * tab's profile doesn't exist yet (so it has no cookies).
          */
         fun cookieManager(isPrivate: Boolean): android.webkit.CookieManager? {
-            if (!isPrivate || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            if (!isPrivate) {
                 return runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
             }
             return runCatching { ProfileStore.getInstance().getProfile(privateProfileName)?.cookieManager }.getOrNull()

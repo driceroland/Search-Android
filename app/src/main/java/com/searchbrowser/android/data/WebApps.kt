@@ -264,6 +264,13 @@ object WebAppManifests {
         return path.startsWith(scopePath)
     }
 
+    /** Whether the cookies of [page] may go with a request for [url]: its own origin only. */
+    fun sharesCookies(url: String, page: String): Boolean {
+        val a = uri(url) ?: return false
+        val b = uri(page) ?: return false
+        return sameOrigin(a, b)
+    }
+
     /** CSS colours as manifests write them: hex, rgb()/rgba() and the common names. Alpha is dropped. */
     fun parseColor(css: String): Int? {
         val value = css.trim().lowercase(Locale.ROOT)

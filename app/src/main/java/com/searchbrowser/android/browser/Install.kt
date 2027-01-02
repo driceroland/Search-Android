@@ -113,8 +113,7 @@ class Installer(private val browser: Browser) {
     }
 
     private suspend fun prepare(next: InstallOffer, pageUrl: String, probe: Probe, cookies: String?, pageIcon: Bitmap?) {
-        val pageHost = Uri.parse(pageUrl).host
-        fun cookiesFor(url: String) = cookies.takeIf { Uri.parse(url).host.equals(pageHost, ignoreCase = true) }
+        fun cookiesFor(url: String) = cookies.takeIf { WebAppManifests.sharesCookies(url, pageUrl) }
         fun icons(list: List<ProbeIcon>) = list.filter { it.url.isNotBlank() && it.type != "image/svg+xml" && WebAppManifests.usableIconUrl(it.url) }
             .map { ManifestIcon(it.url, WebAppManifests.largestSize(it.sizes), maskable = false) }
 
@@ -322,7 +321,7 @@ class Installer(private val browser: Browser) {
                     settle({ outcome: outcome, platform: 'web' });
                     if (outcome === 'accepted') setTimeout(function(){ window.dispatchEvent(new Event('appinstalled')); }, 0);
                   };
-                  SearchInstallBridge.prompt();
+                  SearchInstallBridge.postMessage('prompt');
                   return choice;
                 };
                 window.dispatchEvent(event);

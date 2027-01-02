@@ -27,6 +27,8 @@ internal object ExternalLinks {
         }
         sanitize(intent)
         intent.selector?.let(::sanitize)
+        // An intent:// link can carry another scheme inside.
+        if (listOfNotNull(intent, intent.selector).any { it.data?.scheme?.lowercase() in blockedSchemes }) return null
         return intent
     }
 
@@ -36,8 +38,22 @@ internal object ExternalLinks {
      */
     fun open(context: Context, uri: Uri, loadFallback: (String) -> Unit) {
         val intent = intentFor(uri) ?: return
+        // A web page sent back to Search stays in its tab: from a private one it would open in a
+        // normal tab, signed in and remembered.
+        pageForSearch(context, intent)?.let {
+            loadFallback(it)
+            return
+        }
         val opened = hasTarget(intent) && runCatching { context.startActivity(intent) }.isSuccess
         if (!opened) fallbackUrl(intent)?.let(loadFallback)
+    }
+
+    /** The web page [intent] asks for, when the app that would show it is Search itself. */
+    private fun pageForSearch(context: Context, intent: Intent): String? {
+        val target = intent.selector ?: intent
+        val page = target.dataString?.takeIf { target.scheme?.lowercase() in setOf("http", "https") } ?: return null
+        val named = target.`package` ?: runCatching { intent.resolveActivity(context.packageManager)?.packageName }.getOrNull()
+        return page.takeIf { named == context.packageName }
     }
 
     /**

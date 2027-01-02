@@ -20,7 +20,6 @@ import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
-import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -320,6 +319,7 @@ class Browser(val appContext: Context) : SyncHost {
     // MARK: - Tabs
 
     fun newTab(private: Boolean = false) {
+        if (private && refusePrivate()) return
         stopZap()
         stopFind()
         val here = active
@@ -341,6 +341,14 @@ class Browser(val appContext: Context) : SyncHost {
         updateTyped("")
         editing = true
         showingTabs = false
+    }
+
+    /** Without cookies and storage of their own, private tabs would be private in name only. */
+    private fun refusePrivate(): Boolean {
+        if (SearchWebView.privateSupported) return false
+        Feel.refuse()
+        say("Private tabs need a newer Android System WebView. Update it in the Play Store.")
+        return true
     }
 
     fun dismissOverlays() {
@@ -671,6 +679,7 @@ class Browser(val appContext: Context) : SyncHost {
     }
 
     fun openUrlInTab(url: String, private: Boolean, behind: Boolean) {
+        if (private && refusePrivate()) return
         val tab = Tab(isPrivate = private)
         tab.openerId = activeId
         val insertAt = (activeIndex?.plus(1) ?: tabs.size).coerceAtMost(tabs.size)
@@ -703,7 +712,15 @@ class Browser(val appContext: Context) : SyncHost {
 
     // MARK: - Field, Suggestions, Site Search
 
+    /** A locked private tab on screen: nothing that names its page opens before it is unlocked. */
+    private fun heldByLock(): Boolean {
+        if (!locked || active?.isPrivate != true) return false
+        onRequestBiometricUnlock?.invoke()
+        return true
+    }
+
     fun edit() {
+        if (heldByLock()) return
         site = null
         val cur = active?.address
         val initial = if (cur != null) {
@@ -781,6 +798,7 @@ class Browser(val appContext: Context) : SyncHost {
 
     /** What a page needs in place before it loads: scripts, desktop mode, text size. */
     private fun prepareLoad(tab: Tab, wv: SearchWebView, url: String) {
+        tab.heading = url
         armScripts(tab, url)
         val prefs = Sites.prefs(url)
         wv.applyDesktopMode(prefs.desktop == true)
@@ -789,6 +807,7 @@ class Browser(val appContext: Context) : SyncHost {
     }
 
     internal fun navigateTab(tab: Tab, url: String) {
+        if (!Address.mayLoad(url)) return
         tab.go(url, activity) { configureWebView(tab, it) }
     }
 
@@ -1020,7 +1039,7 @@ class Browser(val appContext: Context) : SyncHost {
     // MARK: - Find on Page
 
     fun startFind() {
-        if (showingTabs || editing || active?.isBlank != false) return
+        if (showingTabs || editing || active?.isBlank != false || heldByLock()) return
         holding = false
         stopZap()
         finding = true
@@ -1117,10 +1136,12 @@ class Browser(val appContext: Context) : SyncHost {
             ?.evaluateJavascript("window.__searchZap && window.__searchZap.$fn();", null)
     }
 
-    internal fun onZapMessage(tab: Tab, jsonStr: String) {
+    internal fun onZapMessage(tab: Tab, jsonStr: String, origin: Uri) {
         mainHandler.post {
             val zap = zapping ?: return@post
             if (zap.tabId != tab.id) return@post
+            // Said by a page since left: not about the one here now.
+            if (!origin.host.equals(Address.hostOrNull(tab.address), ignoreCase = true)) return@post
             val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@post
             if (obj.optBoolean("off", false)) {
                 zapping = null
@@ -1138,7 +1159,7 @@ class Browser(val appContext: Context) : SyncHost {
                 return@post
             }
             val selector = obj.optString("selector")
-            if (selector.isEmpty()) return@post
+            if (selector.isEmpty() || !Zap.isPlain(selector)) return@post
             val veil = Veil(
                 selector = selector,
                 label = obj.optString("label").ifEmpty { selector },
@@ -1293,13 +1314,14 @@ class Browser(val appContext: Context) : SyncHost {
         Dusk.documentScript(appContext, host)?.let { wv.evaluateJavascript(it, null) }
     }
 
-    internal fun onDuskMessage(tab: Tab, jsonStr: String) {
+    internal fun onDuskMessage(tab: Tab, jsonStr: String, isPage: Boolean) {
         mainHandler.post {
             val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@post
             if (obj.optBoolean("frame", false)) {
                 tab.webView?.evaluateJavascript(Dusk.tellFrames(tab.dusked), null)
                 return@post
             }
+            if (!isPage) return@post
             val on = obj.optBoolean("on", false)
             val dark = obj.optBoolean("dark", false)
             if (obj.optBoolean("known", false)) {
@@ -1379,6 +1401,18 @@ class Browser(val appContext: Context) : SyncHost {
             locked = true
             // Previews would show locked pages; they're retaken once the tabs are seen again.
             tabs.filter { it.isPrivate }.forEach { it.snapshot = null }
+            if (active?.isPrivate == true) {
+                // What is open over the page names it too.
+                holding = false
+                siteSheet = false
+                editing = active?.isBlank == true
+                updateTyped("")
+                dropPeek()
+                stopZap()
+                stopFind()
+                pendingPermission?.onDeny?.invoke()
+                mediaPermissions?.close()
+            }
         }
     }
 
@@ -1574,19 +1608,8 @@ class Browser(val appContext: Context) : SyncHost {
         tab.address?.let { prepareLoad(tab, wv, it) } ?: armScripts(tab, null)
         wv.isZapActive = { zapping?.tabId == tab.id }
 
-        wv.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun postMessage(json: String) {
-                onZapMessage(tab, json)
-            }
-        }, "SearchZapBridge")
-
-        wv.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun postMessage(json: String) {
-                onDuskMessage(tab, json)
-            }
-        }, "SearchDuskBridge")
+        wv.listen("SearchZapBridge") { json, origin, _ -> onZapMessage(tab, json, origin) }
+        wv.listen("SearchDuskBridge", anyFrame = true) { json, _, isPage -> onDuskMessage(tab, json, isPage) }
 
         wv.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
             if (tab.id == activeId) {
@@ -1600,20 +1623,17 @@ class Browser(val appContext: Context) : SyncHost {
         }
 
         if (!forPeek && !tab.isPrivate) {
-            wv.addJavascriptInterface(object {
-                @JavascriptInterface
-                fun prompt() {
-                    mainHandler.post {
-                        // Only for the tab on screen, and only right after the person touched it.
-                        val touched = System.currentTimeMillis() - wv.lastTouchMs < 5_000L
-                        if (tab.id == activeId && tab.webView === wv && touched && installer.offer == null) {
-                            installer.offer(tab, fromPage = true)
-                        } else {
-                            wv.evaluateJavascript("window.__searchInstallChoice && window.__searchInstallChoice('dismissed')", null)
-                        }
+            wv.listen("SearchInstallBridge") { _, _, _ ->
+                mainHandler.post {
+                    // Only for the tab on screen, and only right after the person touched it.
+                    val touched = System.currentTimeMillis() - wv.lastTouchMs < 5_000L
+                    if (tab.id == activeId && tab.webView === wv && touched && installer.offer == null) {
+                        installer.offer(tab, fromPage = true)
+                    } else {
+                        wv.evaluateJavascript("window.__searchInstallChoice && window.__searchInstallChoice('dismissed')", null)
                     }
                 }
-            }, "SearchInstallBridge")
+            }
         }
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
@@ -1681,7 +1701,7 @@ class Browser(val appContext: Context) : SyncHost {
                 wv.setBackgroundColor(Color.TRANSPARENT)
                 tab.hasManifest = false
                 if (!url.isNullOrBlank() && url != "about:blank") {
-                    tab.address = url
+                    showAddress(tab, view)
                     tab.icon = Favicons.cached(url)
                     prepareLoad(tab, wv, url)
                 }
@@ -1693,7 +1713,7 @@ class Browser(val appContext: Context) : SyncHost {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 if (!url.isNullOrBlank() && url != "about:blank") {
-                    tab.address = url
+                    view?.let { showAddress(tab, it) }
                     tab.canGoBack = view?.canGoBack() == true
                     tab.canGoForward = view?.canGoForward() == true
                     wv.evaluateJavascript(Dusk.AGAIN, null)
@@ -1723,7 +1743,11 @@ class Browser(val appContext: Context) : SyncHost {
                 tab.progress = 1f
                 tab.canGoBack = view.canGoBack()
                 tab.canGoForward = view.canGoForward()
-                if (!url.isNullOrBlank() && url != "about:blank") {
+                if (url != view.url) {
+                    // A load that was stopped, or answered without a page, "finishes" under its own
+                    // address while the page before it stays: that one's address is the true one.
+                    showAddress(tab, view)
+                } else if (!url.isNullOrBlank() && url != "about:blank") {
                     tab.hasCommittedPage = true
                     tab.address = url
                     // WebView can also finish a main-frame network error page.
@@ -1760,8 +1784,14 @@ class Browser(val appContext: Context) : SyncHost {
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                // Never let through. Android asks for images and frames too: one of those just stays
+                // out of a page that is otherwise fine.
                 handler.cancel()
                 val failingUrl = error.url?.takeIf { it.isNotBlank() } ?: tab.address ?: return
+                val forPage = view.url.isNullOrBlank() || listOfNotNull(tab.heading, view.url).any {
+                    Address.sameDestination(it.substringBefore('#'), failingUrl.substringBefore('#'))
+                }
+                if (!forPage) return
                 tab.loading = false
                 tab.waking = false
                 tab.edgeColor = null
@@ -1902,6 +1932,11 @@ class Browser(val appContext: Context) : SyncHost {
                 )
             }
 
+            override fun onGeolocationPermissionsHidePrompt() {
+                // The page that asked is gone.
+                if (tab.id == activeId) pendingPermission = null
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>,
@@ -1927,6 +1962,12 @@ class Browser(val appContext: Context) : SyncHost {
                 mainHandler.postDelayed({ tab.readEdge(force = true) }, 300L)
             }
         }
+    }
+
+    /** The address of the page on screen, never of one that is only on its way. */
+    private fun showAddress(tab: Tab, view: WebView) {
+        val shown = view.url
+        if (!shown.isNullOrBlank() && shown != "about:blank") tab.address = shown
     }
 
     fun exitFullscreen(): Boolean {

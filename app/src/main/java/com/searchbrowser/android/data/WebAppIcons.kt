@@ -61,7 +61,7 @@ object WebAppIcons {
                 if (code in 300..399) {
                     val next = URL(target, conn.getHeaderField("Location") ?: return@runCatching null)
                     if (next.protocol !in setOf("http", "https")) return@runCatching null
-                    if (!next.host.equals(target.host, ignoreCase = true) || next.protocol != target.protocol) sendCookies = false
+                    if (!WebAppManifests.sharesCookies(next.toString(), target.toString())) sendCookies = false
                     target = next
                     return@repeat
                 }
