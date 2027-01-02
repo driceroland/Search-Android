@@ -483,7 +483,7 @@ private fun SuggestionsCard(
                                 .clip(CircleShape)
                                 .clickable {
                                     Feel.tick()
-                                    onFill(if (offer.isSearch) "${offer.key} " else Address.pretty(offer.url))
+                                    onFill(offer.fillText)
                                 },
                         ) {
                             Icon(
