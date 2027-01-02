@@ -2,15 +2,15 @@
 
 > **Status: early, community-built.** This port was contributed by [@lymanballif](https://github.com/lymanballif) and is being reviewed and tested by the Search team. It is not on the Play Store yet, and no build here is official. Issues and pull requests are welcome.
 
-A small, fast, quiet native Android browser built with **Kotlin + Jetpack Compose + Android System WebView (`androidx.webkit`)**, engineered for full feature parity with [`Search-iOS`](https://github.com/driceroland/Search-iOS).
+A small, fast, quiet native Android browser built with **Kotlin + Jetpack Compose + Android System WebView (`androidx.webkit`)**, a port of [Search for iPhone](https://github.com/driceroland/Search-iOS). It does nearly all of what the iPhone app does, and a few things of its own: see [what differs](#what-differs-from-the-iphone).
 
-## Architecture (Gold-Standard Native Android)
+## Architecture
 
 - **100% Native Kotlin + Jetpack Compose** — zero cross-platform bridges, hardware-accelerated `graphicsLayer` gesture animations, isolated `ChromeState` for 120Hz scroll folding without screen-wide recompositions.
 - **Android System WebView (Chromium/Blink) + `androidx.webkit`** — uses the system Chromium engine already on every Android phone for instant cold starts, tiny R8-minified APK footprint, native V8/Blink speed, `WebViewCompat.addDocumentStartJavaScript` for zero-flash script injection before first paint, and `ProfileStore` for isolated Private Tabs.
 - **Lazy Tab Restoration** — restored tabs keep their title, favicon, JPEG snapshot, and saved WebView back/forward bundle without creating a WebView process until selected.
 
-## Feature Parity with `Search-iOS`
+## What it does
 
 - **One Pill, Gesture-First Navigation** (`ui/Pill.kt`, `ui/BrowserScreen.kt`):
   - Tap to open the lifted address/search **Field** above the keyboard.
@@ -32,12 +32,36 @@ A small, fast, quiet native Android browser built with **Kotlin + Jetpack Compos
   - **Reader Mode** (`assets/js/reader.js`): clean article extraction with light/dark serif typography.
   - **Dusk** (`engine/Dusk.kt`, `assets/js/dusk_engine.js`): smart 48px luminance detection + oklch relative-color dark engine for light sites + per-site overrides.
   - **Hide Elements / Zap** (`data/Sites.kt`, `ui/ZapBar.kt`, `ui/SiteSheet.kt`): interactive tap-to-outline element picker with Wider / Narrower / Hide / Undo, persisted per-site CSS rules, and tap-to-peek restoration in Site Settings.
-- **Peek, Swipe Anywhere, Downloads, Folder Sync & Android Native**:
+- **Peek, Swipe Anywhere, Downloads, Web Apps, Sync & Android Native**:
   - Long-press any web link for a live scrollable **Peek** card (`ui/Peek.kt`).
   - Optional **Swipe Anywhere** back/forward with floating chevron bubble (`engine/SearchWebView.kt`, `ui/Stage.kt`).
   - In-app **Downloads** to Android MediaStore with circular progress ring button (`data/Downloads.kt`, `ui/DownloadButton.kt`).
-  - **Folder Sync** (`data/Sync.kt`) using Android Storage Access Framework in Search's open `SYNC.md` JSON format (compatible with Syncthing / Nextcloud / Drive / Search on Mac) + **Other Devices** tab viewer (`ui/OtherTabsSheet.kt`).
+  - **Web apps** (`browser/Install.kt`, `WebAppActivity.kt`): install a site on the home screen from its web app manifest, each in its own window and recents entry, with its place in the share sheet when it takes shares.
+  - **Sync through a folder** (`data/Sync.kt`, `data/SyncMerge.kt`): pins, bookmarks and a few settings, with Search on the Mac. See [Sync](#sync). Open tabs go between Android phones, in **Other Devices** (`ui/OtherTabsSheet.kt`).
   - Default Browser via `RoleManager.ROLE_BROWSER`, App Launcher Shortcuts (New Tab / New Private Tab), Hardware Keyboard Shortcuts (`Ctrl`/`Meta`, including `Ctrl+Shift+D` Dusk toggle), automatic status-bar & navigation-bar contrast following each page's top/bottom colours, English & French localization (`design/Strings.kt` + `values-fr/strings.xml`), Android Picture-in-Picture & Fullscreen video rotation, Print / Save as PDF, and Predictive Back.
+
+## What differs from the iPhone
+
+- **No iCloud.** The iPhone syncs with the Mac through iCloud, which Android apps can't take part in. Android syncs through a folder instead (below), so open tabs don't reach a Mac or an iPhone.
+- **Chromium, not WebKit.** Pages are drawn by Android System WebView, so a site can look or behave differently from the iPhone.
+- **Only here:** web apps, installed on the home screen and in the share sheet, and sync through a folder.
+- **Not here:** Handoff and Liquid Glass, which are Apple's.
+
+Everything else in the iPhone app's Settings is in Android's.
+
+Found something else that's missing? Please open an issue.
+
+## Sync
+
+Android takes part in the Mac's own **Sync Macs through a folder** (Settings › General › Sync and other devices), file for file:
+
+1. Have a folder that is on both, kept in step by an app such as [Syncthing](https://syncthing.net). Android's folder picker only offers folders on the phone and those of apps that allow it, so a cloud drive's app may not appear there.
+2. On the Mac, turn on *Sync Macs through a folder* and choose it.
+3. On the phone, Settings › Sync, and choose the same folder.
+
+Pins, bookmarks, the search engine and light or dark then go both ways. A Mac that also syncs with iCloud carries them on to an iPhone. The phone shows one space's pins at a time; pin folders, pins shown in every space, and spaces' colours stay as the Mac has them. Something missing on the phone is never taken for a deletion: only what you remove by hand is removed elsewhere.
+
+The files aren't encrypted. History, passwords, site data and private tabs are never in them.
 
 ## Building
 
@@ -51,3 +75,5 @@ Install on a connected Android device or emulator:
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+Signing, the Baseline Profile and Google Play are in [RELEASING.md](RELEASING.md).

@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SearchAndroid"
 include(":app")
+include(":baselineprofile")

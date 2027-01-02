@@ -10,4 +10,5 @@ captures/
 .cxx/
 *.jks
 *.keystore
+keystore.properties
 .DS_Store
