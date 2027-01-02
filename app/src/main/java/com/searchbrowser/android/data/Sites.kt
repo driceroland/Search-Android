@@ -44,6 +44,32 @@ data class SitePrefs(
     fun withVeils(list: List<Veil>): SitePrefs = copy(veils = list.ifEmpty { null }, hidden = null)
 }
 
+/** Site choices are edited on the UI thread. Only the normal map is ever serialized. */
+internal class SiteRecordMap {
+    private val saved = LinkedHashMap<String, SitePrefs>()
+    private val privateSession = mutableMapOf<String, SitePrefs>()
+
+    fun replaceSaved(entries: Map<String, SitePrefs>) {
+        saved.clear()
+        saved.putAll(entries)
+    }
+
+    fun snapshotSaved(): Map<String, SitePrefs> = HashMap(saved)
+
+    private fun records(private: Boolean) = if (private) privateSession else saved
+
+    fun prefs(key: String?, private: Boolean = false): SitePrefs =
+        records(private)[key] ?: SitePrefs()
+
+    fun change(key: String, private: Boolean, edit: (SitePrefs) -> SitePrefs) {
+        val records = records(private)
+        val next = edit(records[key] ?: SitePrefs())
+        if (next.isEmpty) records.remove(key) else records[key] = next
+    }
+
+    fun clearPrivateSession() = privateSession.clear()
+}
+
 /**
  * Per-site preferences: text zoom, desktop mode, camera/mic permissions, and Hide Elements (veils).
  * Faithful port of Site.swift.
@@ -51,7 +77,7 @@ data class SitePrefs(
 object Sites {
     val zooms = listOf(0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 3.0)
 
-    private val all = LinkedHashMap<String, SitePrefs>()
+    private val records = SiteRecordMap()
     var revision by mutableIntStateOf(0)
         private set
 
@@ -60,8 +86,7 @@ object Sites {
         if (!file.exists()) return
         runCatching {
             val saved = Store.json.decodeFromString<Map<String, SitePrefs>>(file.readText())
-            all.clear()
-            all.putAll(saved)
+            records.replaceSaved(saved)
         }
     }
 
@@ -70,24 +95,29 @@ object Sites {
         return if (host.startsWith("www.")) host.removePrefix("www.") else host
     }
 
-    fun prefs(url: String?): SitePrefs = key(url)?.let { all[it] } ?: SitePrefs()
+    fun prefs(url: String?, private: Boolean = false): SitePrefs =
+        records.prefs(key(url), private = private)
 
-    fun change(url: String?, edit: (SitePrefs) -> SitePrefs) {
+    fun change(url: String?, private: Boolean = false, edit: (SitePrefs) -> SitePrefs) {
         val k = key(url) ?: return
-        val next = edit(all[k] ?: SitePrefs())
-        if (next.isEmpty) all.remove(k) else all[k] = next
+        records.change(k, private, edit)
         revision++
-        save()
+        if (!private) save()
+    }
+
+    fun clearPrivateSession() {
+        records.clearPrivateSession()
+        revision++
     }
 
     fun forget() {
-        all.clear()
+        records.replaceSaved(emptyMap())
         revision++
         save()
     }
 
     private fun save() {
-        val snapshot = HashMap(all)
+        val snapshot = records.snapshotSaved()
         Store.writeAtomicAsync(Store.file("sites.json")) {
             Store.json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
         }

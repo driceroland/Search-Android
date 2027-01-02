@@ -3,8 +3,55 @@ package com.searchbrowser.android.engine
 import android.content.Context
 import android.net.Uri
 import android.webkit.WebResourceResponse
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import com.searchbrowser.android.data.Store
 import java.io.ByteArrayInputStream
+
+/** Edits happen on the UI thread. Request interception reads immutable snapshots off it. */
+internal class ShieldPauseStore {
+    @Volatile private var saved: Set<String> = emptySet()
+    @Volatile private var privateSession: Map<String, Boolean> = emptyMap()
+
+    fun replaceSaved(hosts: Set<String>) {
+        saved = hosts.map(::normalizeHost).filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun isPaused(host: String?, private: Boolean = false): Boolean {
+        if (host.isNullOrEmpty()) return false
+        val session = privateSession
+        val normal = saved
+        if (private && session.isEmpty() || !private && normal.isEmpty()) return false
+        // The most specific choice wins, so a subdomain can opt back into blocking.
+        var site = normalizeHost(host)
+        while (true) {
+            if (private) session[site]?.let { return it }
+            else if (site in normal) return true
+            val dot = site.indexOf('.')
+            if (dot < 0 || site.indexOf('.', dot + 1) < 0) return false
+            site = site.substring(dot + 1)
+        }
+    }
+
+    /** Only a normal tab returns a list of sites to persist. */
+    fun pause(host: String, off: Boolean, private: Boolean = false): Set<String>? {
+        val site = normalizeHost(host)
+        if (site.isEmpty()) return null
+        if (private) {
+            privateSession = privateSession + (site to off)
+            return null
+        }
+        saved = if (off) saved + site else saved - site
+        return saved
+    }
+
+    fun clearPrivateSession() {
+        privateSession = emptyMap()
+    }
+
+    private fun normalizeHost(host: String): String = host.lowercase().trimEnd('.').removePrefix("www.")
+}
 
 /**
  * Network-level + cosmetic ad & tracker blocker matching Search-iOS Shield.swift & YouTubeAds.swift.
@@ -23,37 +70,34 @@ object Shield {
             Store.prefs.edit().putBoolean(KEY_ENABLED, value).apply()
         }
 
-    @Volatile
-    private var paused: Set<String> = emptySet()
+    private val pauses = ShieldPauseStore()
+
+    var revision by mutableIntStateOf(0)
+        private set
 
     fun init() {
         enabled = Store.prefs.getBoolean(KEY_ENABLED, true)
-        paused = Store.prefs.getStringSet(KEY_PAUSED, emptySet())?.toSet() ?: emptySet()
+        pauses.replaceSaved(Store.prefs.getStringSet(KEY_PAUSED, emptySet())?.toSet() ?: emptySet())
     }
 
-    private fun normalizeHost(host: String): String {
-        val h = host.lowercase().trimEnd('.')
-        return if (h.startsWith("www.")) h.removePrefix("www.") else h
-    }
+    fun isPaused(host: String?, private: Boolean = false): Boolean =
+        pauses.isPaused(host, private = private)
 
-    fun isPaused(host: String?): Boolean {
-        val h = host?.let(::normalizeHost)?.takeIf { it.isNotEmpty() } ?: return false
-        return paused.any { rawSite ->
-            val site = normalizeHost(rawSite)
-            h == site || (site.contains('.') && h.endsWith(".$site"))
+    fun pause(host: String, off: Boolean, private: Boolean = false) {
+        val persisted = pauses.pause(host, off, private = private)
+        if (persisted != null) {
+            Store.prefs.edit().putStringSet(KEY_PAUSED, persisted).apply()
         }
+        revision++
     }
 
-    fun pause(host: String, off: Boolean) {
-        val h = normalizeHost(host)
-        if (h.isEmpty()) return
-        val next = paused.map(::normalizeHost).toMutableSet()
-        if (off) next.add(h) else next.remove(h)
-        paused = next
-        Store.prefs.edit().putStringSet(KEY_PAUSED, next).apply()
+    fun clearPrivateSession() {
+        pauses.clearPrivateSession()
+        revision++
     }
 
-    fun isActiveFor(pageHost: String?): Boolean = enabled && !isPaused(pageHost)
+    fun isActiveFor(pageHost: String?, private: Boolean = false): Boolean =
+        enabled && !isPaused(pageHost, private = private)
 
     /**
      * All 44 unwanted third-party ad/tracker domains from Shield.swift.
@@ -122,7 +166,12 @@ object Shield {
     /**
      * Fast O(host labels) check called on background IO threads from shouldInterceptRequest.
      */
-    fun shouldBlock(requestUrl: Uri, pageUrl: Uri?, isForMainFrame: Boolean = false): Boolean {
+    fun shouldBlock(
+        requestUrl: Uri,
+        pageUrl: Uri?,
+        isForMainFrame: Boolean = false,
+        private: Boolean = false,
+    ): Boolean {
         if (isForMainFrame) return false
         val reqHost = requestUrl.host ?: return false
         return shouldBlock(
@@ -130,6 +179,7 @@ object Shield {
             reqPath = requestUrl.path ?: "",
             reqQuery = requestUrl.query ?: "",
             pageHost = pageUrl?.host,
+            private = private,
         )
     }
 
@@ -141,9 +191,10 @@ object Shield {
         reqPath: String = "",
         reqQuery: String = "",
         pageHost: String? = null,
+        private: Boolean = false,
     ): Boolean {
         val page = pageHost?.lowercase()
-        if (!isActiveFor(page)) return false
+        if (!isActiveFor(page, private = private)) return false
 
         val host = reqHost.lowercase()
         val onYouTube = page != null && (
@@ -180,10 +231,10 @@ object Shield {
     /**
      * Builds the cosmetic CSS string for a given page URL.
      */
-    fun cosmeticCssFor(url: String?): String {
+    fun cosmeticCssFor(url: String?, private: Boolean = false): String {
         val uri = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val host = uri?.host?.lowercase()
-        if (!isActiveFor(host)) return ""
+        if (!isActiveFor(host, private = private)) return ""
 
         val selectors = ArrayList<String>(genericSlots.size + 12)
         selectors.addAll(genericSlots)

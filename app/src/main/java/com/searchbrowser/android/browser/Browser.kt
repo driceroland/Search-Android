@@ -384,15 +384,30 @@ class Browser(val appContext: Context) : SyncHost {
         remember()
     }
 
+    /** Clears all private-session state once no private tab remains open. */
+    private fun endPrivateSession() {
+        if (peek?.tab?.isPrivate == true) {
+            peek?.tab?.close()
+            peek = null
+        }
+        if (arriving?.tab?.isPrivate == true) {
+            arriving?.tab?.close()
+            arriving = null
+        }
+        SearchWebView.clearPrivateProfile()
+        Sites.clearPrivateSession()
+        Shield.clearPrivateSession()
+        locked = false
+    }
+
     /** Drops an untouched blank tab when leaving it for another tab (Search-iOS #32). */
     private fun dropBlank(leaving: Tab) {
         val here = active ?: return
         if (!here.isBlank || here.pin != null || here.id == leaving.id) return
         tabs.remove(here)
         here.close()
-        if (here.isPrivate && tabs.none { it.isPrivate }) {
-            SearchWebView.clearPrivateProfile()
-            locked = false
+        if (here.isPrivate && shouldEndPrivateSession(tabs)) {
+            endPrivateSession()
         }
     }
 
@@ -458,9 +473,8 @@ class Browser(val appContext: Context) : SyncHost {
         tab.close()
         tabs.removeAt(index)
 
-        if (tab.isPrivate && tabs.none { it.isPrivate }) {
-            SearchWebView.clearPrivateProfile()
-            locked = false
+        if (tab.isPrivate && shouldEndPrivateSession(tabs)) {
+            endPrivateSession()
         }
 
         if (tabs.isEmpty()) {
@@ -568,8 +582,7 @@ class Browser(val appContext: Context) : SyncHost {
             it.close()
         }
         tabs.removeAll { it.pin == null }
-        SearchWebView.clearPrivateProfile()
-        locked = false
+        endPrivateSession()
         activeId = null
         newTab()
         remember()
@@ -608,8 +621,7 @@ class Browser(val appContext: Context) : SyncHost {
             it.close()
         }
         tabs.removeAll { it.pin == null }
-        SearchWebView.clearPrivateProfile()
-        locked = false
+        endPrivateSession()
         history.forget()
         Favicons.forgetAll()
         forgetClosed()
@@ -800,7 +812,7 @@ class Browser(val appContext: Context) : SyncHost {
     private fun prepareLoad(tab: Tab, wv: SearchWebView, url: String) {
         tab.heading = url
         armScripts(tab, url)
-        val prefs = Sites.prefs(url)
+        val prefs = Sites.prefs(url, private = tab.isPrivate)
         wv.applyDesktopMode(prefs.desktop == true)
         if (!tab.isPrivate) tab.textZoom = prefs.zoom ?: 1.0
         wv.applyTextZoom(tab.textZoom)
@@ -960,8 +972,8 @@ class Browser(val appContext: Context) : SyncHost {
     fun toggleShieldForSite(tab: Tab) {
         val url = tab.address ?: return
         val host = Address.hostOrNull(url) ?: return
-        val pause = !Shield.isPaused(host)
-        Shield.pause(host, pause)
+        val pause = !Shield.isPaused(host, private = tab.isPrivate)
+        Shield.pause(host, pause, private = tab.isPrivate)
         sayRaw(tr(if (pause) "Ads allowed on %s" else "Ads blocked on %s", Address.host(url)))
         armScripts(tab, url)
         if (pause) {
@@ -975,7 +987,7 @@ class Browser(val appContext: Context) : SyncHost {
         for (tab in tabs) {
             val url = tab.address ?: continue
             armScripts(tab, url)
-            if (!Shield.isActiveFor(Address.hostOrNull(url))) {
+            if (!Shield.isActiveFor(Address.hostOrNull(url), private = tab.isPrivate)) {
                 tab.webView?.evaluateJavascript(Shield.COSMETIC_REMOVE_SCRIPT, null)
                 tab.webView?.evaluateJavascript(Zap.sheetScript("search-shield", ""), null)
             }
@@ -1089,8 +1101,8 @@ class Browser(val appContext: Context) : SyncHost {
 
     fun toggleDesktop(tab: Tab) {
         val url = tab.address ?: return
-        val on = !(Sites.prefs(url).desktop ?: false)
-        Sites.change(url) { it.copy(desktop = if (on) true else null) }
+        val on = !(Sites.prefs(url, private = tab.isPrivate).desktop ?: false)
+        Sites.change(url, private = tab.isPrivate) { it.copy(desktop = if (on) true else null) }
         tab.webView?.applyDesktopMode(on)
         tab.reload()
     }
@@ -1557,7 +1569,7 @@ class Browser(val appContext: Context) : SyncHost {
         val host = Address.hostOrNull(url)
         val scripts = mutableListOf(DocumentStartScript(LINK_CALLOUT_SCRIPT))
 
-        if (Shield.isActiveFor(host)) {
+        if (Shield.isActiveFor(host, private = tab.isPrivate)) {
             scripts.add(DocumentStartScript(Shield.cosmeticScript))
             scripts.add(DocumentStartScript(YouTubeAds.pageScript(appContext), Shield.youtubeOrigins))
             scripts.add(DocumentStartScript(YouTubeAds.skipperScript(appContext), Shield.youtubeOrigins))
@@ -1658,10 +1670,10 @@ class Browser(val appContext: Context) : SyncHost {
                 val reqUri = request.url ?: return null
                 if (request.isForMainFrame) return null
                 // Off for the site on screen is off for everything in it, its frames included.
-                if (!Shield.isActiveFor(Address.hostOrNull(tab.address))) return null
+                if (!Shield.isActiveFor(Address.hostOrNull(tab.address), private = tab.isPrivate)) return null
                 val referer = request.requestHeaders?.get("Referer") ?: request.requestHeaders?.get("referer")
                 val pageUri = (referer ?: tab.address)?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                if (Shield.shouldBlock(reqUri, pageUri, isForMainFrame = false)) {
+                if (Shield.shouldBlock(reqUri, pageUri, isForMainFrame = false, private = tab.isPrivate)) {
                     return Shield.blockedResponse()
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -1731,7 +1743,7 @@ class Browser(val appContext: Context) : SyncHost {
                 tab.readEdge(force = false)
                 val css = hidingCss(tab)
                 if (css.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-hidden", css), null)
-                val shieldCss = Shield.cosmeticCssFor(url)
+                val shieldCss = Shield.cosmeticCssFor(url, private = tab.isPrivate)
                 if (shieldCss.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-shield", shieldCss), null)
                 refreshPageCanvas(tab, view, url)
                 mainHandler.postDelayed({ duskLook(tab) }, 350L)
@@ -1759,7 +1771,7 @@ class Browser(val appContext: Context) : SyncHost {
                     view.evaluateJavascript(Installer.HAS_MANIFEST_SCRIPT) { found -> tab.hasManifest = found == "true" }
                     val css = hidingCss(tab)
                     if (css.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-hidden", css), null)
-                    val shieldCss = Shield.cosmeticCssFor(url)
+                    val shieldCss = Shield.cosmeticCssFor(url, private = tab.isPrivate)
                     if (shieldCss.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-shield", shieldCss), null)
                     duskLook(tab)
                     refreshPageCanvas(tab, view, url)
@@ -1853,7 +1865,7 @@ class Browser(val appContext: Context) : SyncHost {
                 val openerUrl = view.url ?: tab.address
                 // A tapped link and a sized window (a sign-in, a payment) always open. Any other
                 // window a script asks for is held back until its address is known.
-                val held = Shield.isActiveFor(Address.hostOrNull(openerUrl)) && !isDialog && !isAnchor
+                val held = Shield.isActiveFor(Address.hostOrNull(openerUrl), private = tab.isPrivate) && !isDialog && !isAnchor
                 if (held && !isUserGesture) {
                     say("Pop-up blocked")
                     return false
@@ -1891,7 +1903,11 @@ class Browser(val appContext: Context) : SyncHost {
                         tab.id == activeId && !wv.isPeekMode && (!tab.isPrivate || !locked)
                 }
                 val handler = mediaPermissions
-                if (handler == null || !isCurrent()) request.deny() else handler.request(request, isCurrent)
+                if (handler == null || !isCurrent()) {
+                    request.deny()
+                } else {
+                    handler.request(request, private = tab.isPrivate, isCurrent = isCurrent)
+                }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
@@ -2106,6 +2122,9 @@ class Browser(val appContext: Context) : SyncHost {
     }
 
     companion object {
+        internal fun shouldEndPrivateSession(remaining: List<Tab>): Boolean =
+            remaining.none { it.isPrivate }
+
         private val LINK_CALLOUT_SCRIPT = """
             (function () {
               var css = 'a[href] { -webkit-touch-callout: none !important; -webkit-user-select: none !important; user-select: none !important; }' +
