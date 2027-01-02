@@ -85,7 +85,7 @@ object FolderSync {
     /** The folder Search makes inside the one chosen. */
     private const val INSIDE = "Search Sync"
     private const val TABS = "tabs"
-    private const val MAX_FILE = 32L shl 20
+    internal const val MAX_FILE = 32L shl 20
 
     /** The other phones' open tabs, by device. */
     var others by mutableStateOf<Map<String, DeviceTabs>>(emptyMap())

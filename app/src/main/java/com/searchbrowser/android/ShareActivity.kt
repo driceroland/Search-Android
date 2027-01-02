@@ -2,7 +2,6 @@ package com.searchbrowser.android
 
 import android.app.AlertDialog
 import android.app.SearchManager
-import android.content.ContentResolver
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -16,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import com.searchbrowser.android.browser.SharePayload
 import com.searchbrowser.android.browser.SharedFile
 import com.searchbrowser.android.browser.WebAppShares
+import com.searchbrowser.android.data.OutsideFiles
 import com.searchbrowser.android.data.Store
 import com.searchbrowser.android.data.WebApp
 import com.searchbrowser.android.data.WebAppShareForms
@@ -155,11 +155,8 @@ class ShareActivity : ComponentActivity() {
         } else {
             listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         }
-        return uris.filter { uri ->
-            // Search's own providers are left out: a sender can't use a share to read them.
-            val authority = uri.authority
-            uri.scheme == ContentResolver.SCHEME_CONTENT && authority != null && !authority.startsWith(packageName)
-        }.map { uri ->
+        // Search's own files are left out: a sender can't use a share to read them.
+        return uris.filter { OutsideFiles.accepts(it.scheme, it.authority, packageName) }.map { uri ->
             val name = runCatching {
                 contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                     if (c.moveToFirst()) c.getString(0) else null

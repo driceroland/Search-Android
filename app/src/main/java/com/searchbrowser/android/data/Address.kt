@@ -9,6 +9,9 @@ import java.net.URI
 object Address {
     private val allowedSchemes = setOf("http", "https", "file", "about", "data")
 
+    /** Whether an address from outside the field (a bookmark, sync) is one a tab may load: never javascript:. */
+    fun mayLoad(urlString: String): Boolean = urlString.trim().substringBefore(':', "").lowercase() in allowedSchemes
+
     internal data class ParsedUrl(
         val scheme: String?,
         val host: String?,

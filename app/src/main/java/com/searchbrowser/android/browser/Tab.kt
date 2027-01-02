@@ -106,6 +106,8 @@ class Tab(
     var pull by mutableFloatStateOf(0f)
     var waking by mutableStateOf(false)
     var hasCommittedPage: Boolean = false
+    /** The last address this tab set out for, whether or not it got there. */
+    var heading: String? = null
     /** The page's process ended while the tab was out of sight: it loads again when seen. */
     var needsReload: Boolean = false
     var crashedMs: Long = 0L

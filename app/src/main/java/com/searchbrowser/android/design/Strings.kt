@@ -239,6 +239,7 @@ object Strings {
         "Print / Save as PDF" to "Imprimer / Enregistrer en PDF",
         "Private" to "Privé",
         "Private tab" to "Onglet privé",
+        "Private tabs need a newer Android System WebView. Update it in the Play Store." to "Les onglets privés demandent une version plus récente d’Android System WebView. Mettez-la à jour dans le Play Store.",
         "Private tabs are locked" to "Les onglets privés sont verrouillés",
         "Private: search or enter an address" to "Privé : recherchez ou saisissez une adresse",
         "Reader" to "Lecture",

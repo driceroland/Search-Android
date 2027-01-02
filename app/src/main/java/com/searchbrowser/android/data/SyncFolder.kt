@@ -60,7 +60,17 @@ class PickedFolder(context: Context, private val tree: Uri) : SyncFolder {
         }
     }
 
-    override fun read(ref: String): ByteArray? = resolver.openInputStream(uri(ref))?.use { it.readBytes() }
+    /** Null for a file over [MAX_FILE]; not every provider says the size beforehand. */
+    override fun read(ref: String): ByteArray? = resolver.openInputStream(uri(ref))?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var n = input.read(buffer)
+        while (n >= 0 && out.size() <= FolderSync.MAX_FILE) {
+            out.write(buffer, 0, n)
+            n = input.read(buffer)
+        }
+        if (n < 0) out.toByteArray() else null
+    }
 
     override fun makeFolder(place: String?, name: String): String {
         val made = DocumentsContract.createDocument(resolver, uri(place), Document.MIME_TYPE_DIR, name)

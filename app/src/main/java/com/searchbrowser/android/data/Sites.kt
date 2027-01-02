@@ -108,6 +108,13 @@ data class Zapping(
  * window.SearchZapBridge.postMessage(JSON.stringify(...)).
  */
 object Zap {
+    /**
+     * Whether a selector a page sent is only that. One with its own braces could add any style, and
+     * the rules also reach the other sites' frames in the page.
+     */
+    fun isPlain(selector: String): Boolean =
+        selector.length <= 2_000 && selector.replace(Regex("\\\\."), "").none { it == '{' || it == '}' || it == '\\' }
+
     fun rule(selector: String): String =
         ":is($selector):not(#search-veiled):not(#search-veiled):not(#search-veiled) { display: none !important; }"
 

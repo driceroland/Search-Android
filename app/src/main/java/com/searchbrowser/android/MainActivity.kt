@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.webkit.ValueCallback
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -33,6 +34,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.searchbrowser.android.browser.Browser
 import com.searchbrowser.android.data.Address
+import com.searchbrowser.android.data.OutsideFiles
 import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.design.Palette
 import com.searchbrowser.android.design.SearchTheme
@@ -71,12 +73,12 @@ class MainActivity : AppCompatActivity() {
             result.resultCode != RESULT_OK || data == null -> null
             data.clipData != null -> {
                 val clip = data.clipData!!
-                Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                List(clip.itemCount) { i -> clip.getItemAt(i).uri }
             }
-            data.data != null -> arrayOf(data.data!!)
+            data.data != null -> listOf(data.data!!)
             else -> null
-        }
-        cb.onReceiveValue(uris)
+        }?.filter { it != null && OutsideFiles.accepts(it.scheme, it.authority, packageName) }
+        cb.onReceiveValue(uris?.takeIf { it.isNotEmpty() }?.toTypedArray())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,7 +134,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     else -> !colors.isDark
                 }
+                // Private tabs stay out of Recents, screenshots and screen sharing.
+                val secret = activeTab?.isPrivate == true || (browser.showingTabs && browser.privateView)
                 SideEffect {
+                    window.setFlags(if (secret) WindowManager.LayoutParams.FLAG_SECURE else 0, WindowManager.LayoutParams.FLAG_SECURE)
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
                     controller.isAppearanceLightStatusBars = statusDarkIcons
                     controller.isAppearanceLightNavigationBars = navDarkIcons

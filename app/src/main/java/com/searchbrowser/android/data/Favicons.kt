@@ -56,7 +56,8 @@ object Favicons {
     fun key(urlString: String?): String? {
         if (urlString.isNullOrBlank()) return null
         val uri = runCatching { Uri.parse(urlString) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        // It names a file too, so an escaped slash in a host (from sync) must not lead out of the folder.
+        val host = uri.host?.lowercase()?.takeIf { it.isNotEmpty() && '/' !in it && '\\' !in it && '\u0000' !in it } ?: return null
         val bare = if (host.startsWith("www.")) host.removePrefix("www.") else host
         val port = uri.port
         return if (port > 0) "${bare}_$port" else bare
