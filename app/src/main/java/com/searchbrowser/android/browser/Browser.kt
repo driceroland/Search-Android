@@ -1069,6 +1069,31 @@ class Browser(val appContext: Context) {
             armScripts(tab, tab.address)
             val host = Dusk.host(tab.address)
             tab.webView?.evaluateJavascript(Dusk.update(appContext, host), null)
+            if (!tab.loading && !tab.waking) tab.webView?.let { refreshPageCanvas(tab, it) }
+        }
+    }
+
+    /** Restore the browser's default page canvas only after content has committed.
+     * Explicit web backgrounds paint above it; do not inject or override site CSS.
+     */
+    private fun refreshPageCanvas(tab: Tab, view: WebView, expectedUrl: String? = view.url) {
+        if (expectedUrl == null || view.url != expectedUrl || tab.failure != null || tab.webView !== view || !view.isAttachedToWindow) return
+        val probe = """
+            (function() {
+              if (!document.documentElement) return null;
+              var scheme = getComputedStyle(document.documentElement).colorScheme.split(/\s+/);
+              return scheme.indexOf('dark') >= 0 && (scheme.indexOf('light') < 0 || matchMedia('(prefers-color-scheme: dark)').matches);
+            })()
+        """.trimIndent()
+        view.evaluateJavascript(probe) { result ->
+            // Avoid recoloring a replaced tab, failed navigation, or a stale async callback.
+            if (tab.webView !== view || view.url != expectedUrl || tab.failure != null || !view.isAttachedToWindow) return@evaluateJavascript
+            val color = when (result) {
+                "true" -> android.graphics.Color.rgb(18, 18, 18)
+                "false" -> android.graphics.Color.WHITE
+                else -> return@evaluateJavascript
+            }
+            view.setBackgroundColor(color)
         }
     }
 
@@ -1096,6 +1121,7 @@ class Browser(val appContext: Context) {
                 }
             }
             tab.dusked = on
+            if (!tab.loading && !tab.waking) tab.webView?.let { refreshPageCanvas(tab, it) }
             mainHandler.postDelayed({ tab.readEdge() }, 150L)
             mainHandler.postDelayed({ tab.readEdge() }, 500L)
         }
@@ -1404,6 +1430,8 @@ class Browser(val appContext: Context) {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                // The blank loading stage keeps the app frame color; the page canvas is set on commit.
+                view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 tab.loading = true
                 tab.failure = null
                 tab.reading = false
@@ -1431,6 +1459,7 @@ class Browser(val appContext: Context) {
                 if (css.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-hidden", css), null)
                 val shieldCss = Shield.cosmeticCssFor(url)
                 if (shieldCss.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-shield", shieldCss), null)
+                refreshPageCanvas(tab, view, url)
                 mainHandler.postDelayed({ duskLook(tab) }, 350L)
             }
 
@@ -1454,6 +1483,7 @@ class Browser(val appContext: Context) {
                     val shieldCss = Shield.cosmeticCssFor(url)
                     if (shieldCss.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-shield", shieldCss), null)
                     duskLook(tab)
+                    refreshPageCanvas(tab, view, url)
                     tab.readEdge(force = true)
                     if (tab.id == activeId && !showingTabs) {
                         mainHandler.postDelayed({ tab.capture(Dusk.frameIsDark) }, 250L)
