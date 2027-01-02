@@ -56,6 +56,7 @@ import com.searchbrowser.android.browser.Browser
 import com.searchbrowser.android.browser.Tab
 import com.searchbrowser.android.data.Address
 import com.searchbrowser.android.data.Choice
+import com.searchbrowser.android.data.Prefs
 import com.searchbrowser.android.data.Sites
 import com.searchbrowser.android.design.Feel
 import com.searchbrowser.android.design.Palette
@@ -79,11 +80,16 @@ fun SiteSettingsSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val _sitesRev = Sites.revision
+    val _shieldRev = Shield.revision
     val _passRev = browser.passingVeilsRevision
-    val prefs = remember(tab.address, _sitesRev) { Sites.prefs(tab.address) }
+    val prefs = remember(tab.id, tab.isPrivate, tab.address, _sitesRev) {
+        Sites.prefs(tab.address, private = tab.isPrivate)
+    }
     val host = tab.address?.let(Address::host) ?: tr("This site")
     val hostLower = tab.address?.let(Address::hostOrNull)
-    val blocking = Shield.enabled && !Shield.isPaused(hostLower)
+    val blocking = remember(tab.isPrivate, hostLower, _shieldRev, Prefs.shield) {
+        Shield.isActiveFor(hostLower, private = tab.isPrivate)
+    }
     val veils = remember(tab.id, tab.address, _sitesRev, _passRev) { browser.veils(tab) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
 
@@ -279,7 +285,9 @@ fun SiteSettingsSheet(
                     title = tr("Camera"),
                     current = prefs.camera ?: Choice.ASK,
                     onChoose = { c ->
-                        Sites.change(tab.address) { it.copy(camera = if (c == Choice.ASK) null else c) }
+                        Sites.change(tab.address, private = tab.isPrivate) {
+                            it.copy(camera = if (c == Choice.ASK) null else c)
+                        }
                     },
                 )
                 SheetDivider()
@@ -287,7 +295,9 @@ fun SiteSettingsSheet(
                     title = tr("Microphone"),
                     current = prefs.microphone ?: Choice.ASK,
                     onChoose = { c ->
-                        Sites.change(tab.address) { it.copy(microphone = if (c == Choice.ASK) null else c) }
+                        Sites.change(tab.address, private = tab.isPrivate) {
+                            it.copy(microphone = if (c == Choice.ASK) null else c)
+                        }
                     },
                 )
                 SheetDivider()

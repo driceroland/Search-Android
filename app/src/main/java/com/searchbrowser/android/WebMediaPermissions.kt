@@ -9,8 +9,20 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import com.searchbrowser.android.data.Choice
+import com.searchbrowser.android.data.SitePrefs
 import com.searchbrowser.android.data.Sites
 import com.searchbrowser.android.design.tr
+
+internal fun captureChoices(resources: Array<out String>, prefs: SitePrefs): List<Pair<String, Choice>> =
+    resources.mapNotNull { resource ->
+        val choice = when (resource) {
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> prefs.camera ?: Choice.ASK
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> prefs.microphone ?: Choice.ASK
+            PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> Choice.ALLOW
+            else -> return@mapNotNull null
+        }
+        if (choice == Choice.DENY) null else resource to choice
+    }
 
 /** Mediates website capture requests and the corresponding Android permissions. */
 internal class WebMediaPermissions(private val activity: AppCompatActivity) {
@@ -28,7 +40,7 @@ internal class WebMediaPermissions(private val activity: AppCompatActivity) {
         pending?.let(::complete)
     }
 
-    fun request(web: PermissionRequest, isCurrent: () -> Boolean) {
+    fun request(web: PermissionRequest, private: Boolean = false, isCurrent: () -> Boolean) {
         val origin = web.origin
         if (pending != null || askingAndroid || origin.host == null ||
             !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -37,16 +49,8 @@ internal class WebMediaPermissions(private val activity: AppCompatActivity) {
             return
         }
 
-        val prefs = Sites.prefs(origin.toString())
-        val choices = web.resources.mapNotNull { resource ->
-            val choice = when (resource) {
-                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> prefs.camera ?: Choice.ASK
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> prefs.microphone ?: Choice.ASK
-                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> Choice.ALLOW
-                else -> return@mapNotNull null
-            }
-            if (choice == Choice.DENY) null else resource to choice
-        }
+        val prefs = Sites.prefs(origin.toString(), private = private)
+        val choices = captureChoices(web.resources, prefs)
         if (choices.isEmpty()) {
             web.deny()
             return

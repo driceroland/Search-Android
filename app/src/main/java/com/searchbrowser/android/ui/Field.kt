@@ -119,6 +119,7 @@ fun FieldOverlay(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.current
+    val isPrivate = browser.active?.isPrivate == true
     val blank = browser.active?.isBlank ?: true
     val wallpaperBmp = Wallpaper.image
     val papered = wallpaperBmp != null && browser.editing && blank && browser.typed.isEmpty() && !browser.showingTabs
@@ -345,7 +346,7 @@ fun FieldOverlay(
                                 if (textValue.text.isEmpty()) {
                                     val placeholder = when {
                                         browser.site != null -> tr("Search %s", browser.site!!.name)
-                                        browser.active?.isPrivate == true -> tr("Private: search or enter an address")
+                                        isPrivate -> tr("Private: search or enter an address")
                                         else -> tr("Search or enter an address")
                                     }
                                     Text(
@@ -369,52 +370,54 @@ fun FieldOverlay(
                                         overflow = TextOverflow.Clip,
                                     )
                                 }
-                                BasicTextField(
-                                    value = textValue,
-                                    onValueChange = { next ->
-                                        val cleaned = if (next.text.contains('\n') || next.text.contains('\r')) {
-                                            next.copy(text = next.text.replace("\n", "").replace("\r", ""))
-                                        } else {
-                                            next
-                                        }
-                                        textValue = cleaned
-                                        refused = false
-                                        browser.updateTyped(cleaned.text)
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(fontSize = 16.sp, color = fieldColors.ink),
-                                    cursorBrush = SolidColor(fieldColors.ink),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        imeAction = ImeAction.Go,
-                                        autoCorrectEnabled = false,
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = { browser.submit() },
-                                        onDone = { browser.submit() },
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(focusRequester)
-                                        .onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown &&
-                                                (ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                                            ) {
-                                                browser.submit()
-                                                true
-                                            } else if (ev.type == KeyEventType.KeyDown &&
-                                                ev.key == Key.Backspace &&
-                                                textValue.text.isEmpty() &&
-                                                browser.site != null
-                                            ) {
-                                                Feel.tick()
-                                                browser.leaveSite()
-                                                true
+                                PrivateImeField(isPrivate = isPrivate) {
+                                    BasicTextField(
+                                        value = textValue,
+                                        onValueChange = { next ->
+                                            val cleaned = if (next.text.contains('\n') || next.text.contains('\r')) {
+                                                next.copy(text = next.text.replace("\n", "").replace("\r", ""))
                                             } else {
-                                                false
+                                                next
                                             }
+                                            textValue = cleaned
+                                            refused = false
+                                            browser.updateTyped(cleaned.text)
                                         },
-                                )
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 16.sp, color = fieldColors.ink),
+                                        cursorBrush = SolidColor(fieldColors.ink),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Uri,
+                                            imeAction = ImeAction.Go,
+                                            autoCorrectEnabled = false,
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onGo = { browser.submit() },
+                                            onDone = { browser.submit() },
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(focusRequester)
+                                            .onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown &&
+                                                    (ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                                                ) {
+                                                    browser.submit()
+                                                    true
+                                                } else if (ev.type == KeyEventType.KeyDown &&
+                                                    ev.key == Key.Backspace &&
+                                                    textValue.text.isEmpty() &&
+                                                    browser.site != null
+                                                ) {
+                                                    Feel.tick()
+                                                    browser.leaveSite()
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            },
+                                    )
+                                }
                             }
 
                             if (textValue.text.isNotEmpty() || browser.site != null) {
