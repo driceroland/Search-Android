@@ -1,7 +1,5 @@
 package com.searchbrowser.android.data
 
-import java.net.URI
-
 internal fun historyCompletion(typed: String, options: List<Suggestion>): String? {
     val lower = typed.lowercase()
     if (lower.isEmpty()) return null
@@ -15,17 +13,5 @@ internal fun historyCompletion(typed: String, options: List<Suggestion>): String
     if (!display.startsWith(typed, ignoreCase = true)) return null
     val rest = display.drop(typed.length).takeIf { it.isNotEmpty() } ?: return null
     val completed = Address.url(typed + rest) ?: return null
-    return rest.takeIf { sameDestination(completed, hit.url) }
+    return rest.takeIf { Address.sameDestination(completed, hit.url) }
 }
-
-private fun sameDestination(first: String, second: String): Boolean = runCatching {
-    val a = URI(first)
-    val b = URI(second)
-    a.scheme.equals(b.scheme, ignoreCase = true) &&
-        a.host != null && a.host.equals(b.host, ignoreCase = true) &&
-        a.port == b.port &&
-        a.rawUserInfo == b.rawUserInfo &&
-        a.rawPath.orEmpty().ifEmpty { "/" } == b.rawPath.orEmpty().ifEmpty { "/" } &&
-        a.rawQuery == b.rawQuery &&
-        a.rawFragment == b.rawFragment
-}.getOrDefault(false)

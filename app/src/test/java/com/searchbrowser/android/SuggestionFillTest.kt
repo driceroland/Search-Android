@@ -19,4 +19,16 @@ class SuggestionFillTest {
         val choice = Suggestion("search browser", "", "https://example.test/?q=search%20browser", isSearch = true)
         assertEquals("search browser ", choice.fillText)
     }
+
+    @Test
+    fun theShortFormStaysWhenItLeadsToTheSamePage() {
+        fun fill(url: String) = Suggestion("", "", url).fillText
+        assertEquals("example.com", fill("https://example.com/"))
+        assertEquals("example.com", fill("https://www.example.com/"))
+        assertEquals("example.com/Docs/API", fill("https://www.example.com/Docs/API"))
+        for (kept in listOf(
+            "http://example.com/", "https://example.com:8443/", "https://example.com/?q=1",
+            "https://example.com/a#b", "https://example.com/a%2Fb", "https://example.com/a%20b",
+        )) assertEquals(kept, fill(kept))
+    }
 }

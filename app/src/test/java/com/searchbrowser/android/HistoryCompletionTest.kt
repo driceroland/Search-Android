@@ -28,4 +28,12 @@ class HistoryCompletionTest {
         assertNull(historyCompletion("example.org/pa", choice("http://example.org/path")))
         assertNull(historyCompletion("example.org/pa", choice("https://example.org/path#section")))
     }
+
+    @Test
+    fun aSiteVisitedWithWwwStillCompletes() {
+        assertEquals("ple.com", historyCompletion("exam", choice("https://www.example.com/")))
+        assertEquals("xample.com", historyCompletion("e", choice("https://www.example.com/")))
+        assertNull(historyCompletion("exam", choice("http://www.example.com/")))
+        assertNull(historyCompletion("exam", choice("https://www.example.com/?q=1")))
+    }
 }

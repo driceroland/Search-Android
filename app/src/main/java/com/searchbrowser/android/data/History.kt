@@ -19,7 +19,7 @@ data class Suggestion(
     val isSearch: Boolean = false,
 ) {
     val id: String get() = (if (tabId != null) "tab:" else if (isSearch) "search:" else "") + key
-    val fillText: String get() = if (isSearch) "$key " else url
+    val fillText: String get() = if (isSearch) "$key " else Address.fillText(url)
 }
 
 @Serializable
@@ -30,13 +30,28 @@ data class Visit(
     var count: Int,
     var lastMs: Long,
 ) {
-    /** The display key can group different URLs. Keep the latest title and URL together. */
-    internal fun revisited(url: String, title: String, now: Long): Visit = copy(
-        url = url,
-        title = title.ifEmpty { if (url == this.url) this.title else "" },
-        count = count + 1,
-        lastMs = now,
-    )
+    /**
+     * The display key can group different URLs. Keep the latest title and URL together, except on a
+     * site's own row (a key with no path), which always opens the site itself.
+     */
+    internal fun revisited(url: String, title: String, now: Long): Visit {
+        if (!key.contains('/')) {
+            val front = Address.front(url) ?: this.url
+            val plain = Address.sameDestination(url, front)
+            return copy(
+                url = front,
+                title = if (plain) title.ifEmpty { this.title } else this.title,
+                count = count + 1,
+                lastMs = now,
+            )
+        }
+        return copy(
+            url = url,
+            title = title.ifEmpty { if (url == this.url) this.title else "" },
+            count = count + 1,
+            lastMs = now,
+        )
+    }
 }
 
 /**
@@ -63,7 +78,7 @@ class History {
         val host = Address.hostOrNull(url)
         if (host != null && key.contains('/')) {
             val root = if (host.startsWith("www.")) host.removePrefix("www.") else host
-            val home = visits[root] ?: Visit("https://$root/", root, "", 0, now)
+            val home = visits[root] ?: Visit(Address.front(url) ?: "https://$root/", root, "", 0, now)
             home.count += 1
             home.lastMs = now
             visits[root] = home
@@ -73,7 +88,7 @@ class History {
         if (existing != null) {
             visits[key] = existing.revisited(url, title, now)
         } else {
-            visits[key] = Visit(url, key, title, 1, now)
+            visits[key] = Visit(url, key, "", 0, now).revisited(url, title, now)
         }
         revision++
         scheduleSave()

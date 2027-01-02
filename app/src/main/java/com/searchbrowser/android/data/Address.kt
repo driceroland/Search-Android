@@ -63,6 +63,34 @@ object Address {
         return if (host.startsWith("www.")) host.substring(4) else host
     }
 
+    /** The site's own page for any address on it: scheme, host and port, nothing after. */
+    fun front(urlString: String): String? {
+        val uri = runCatching { URI(urlString) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        return "$scheme://$host" + (if (uri.port >= 0) ":${uri.port}" else "") + "/"
+    }
+
+    /** Whether two addresses open the same page. `www.` doesn't count; a port, a query or a fragment does. */
+    fun sameDestination(first: String, second: String): Boolean = runCatching {
+        val a = URI(first)
+        val b = URI(second)
+        a.scheme.equals(b.scheme, ignoreCase = true) &&
+            a.host != null && b.host != null && host(first) == host(second) &&
+            a.port == b.port &&
+            a.rawUserInfo == b.rawUserInfo &&
+            a.rawPath.orEmpty().ifEmpty { "/" } == b.rawPath.orEmpty().ifEmpty { "/" } &&
+            a.rawQuery == b.rawQuery &&
+            a.rawFragment == b.rawFragment
+    }.getOrDefault(false)
+
+    /** What to put in the field for an address: the short form when it leads to the same page, else all of it. */
+    fun fillText(urlString: String): String {
+        val short = pretty(urlString)
+        val opens = url(short) ?: return urlString
+        return if (sameDestination(opens, urlString)) short else urlString
+    }
+
     fun hostOrNull(urlString: String?): String? {
         if (urlString.isNullOrBlank()) return null
         val uri = runCatching { URI(urlString) }.getOrNull() ?: return null
