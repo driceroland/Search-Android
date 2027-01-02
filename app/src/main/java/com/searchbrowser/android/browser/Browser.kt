@@ -1253,27 +1253,44 @@ class Browser(val appContext: Context) : SyncHost {
             if (tab.isBlank) continue
             armScripts(tab, tab.address)
             val host = Dusk.host(tab.address)
-            if (Dusk.unsure(host)) {
-                duskLook(tab)
-            } else {
-                tab.webView?.evaluateJavascript(Dusk.update(appContext, host), null)
+            tab.webView?.evaluateJavascript(Dusk.update(appContext, host), null)
+            if (!tab.loading && !tab.waking) tab.webView?.let { refreshPageCanvas(tab, it) }
+        }
+    }
+
+    /** Restore the browser's default page canvas only after content has committed.
+     * Explicit web backgrounds paint above it; do not inject or override site CSS.
+     */
+    private fun refreshPageCanvas(tab: Tab, view: WebView, expectedUrl: String? = view.url) {
+        if (tab.dusked || expectedUrl == null || view.url != expectedUrl || tab.failure != null || tab.webView !== view || !view.isAttachedToWindow) return
+        val probe = """
+            (function() {
+              if (!document.documentElement) return null;
+              var scheme = getComputedStyle(document.documentElement).colorScheme.split(/\s+/);
+              return scheme.indexOf('dark') >= 0 && (scheme.indexOf('light') < 0 || matchMedia('(prefers-color-scheme: dark)').matches);
+            })()
+        """.trimIndent()
+        view.evaluateJavascript(probe) { result ->
+            // Avoid recoloring a replaced tab, failed navigation, or a stale async callback.
+            if (tab.dusked || tab.webView !== view || view.url != expectedUrl || tab.failure != null || !view.isAttachedToWindow) return@evaluateJavascript
+            val color = when (result) {
+                "true" -> android.graphics.Color.rgb(18, 18, 18)
+                "false" -> android.graphics.Color.WHITE
+                else -> return@evaluateJavascript
             }
+            view.setBackgroundColor(color)
         }
     }
 
     private fun duskLook(tab: Tab) {
         val wv = tab.webView ?: return
-        val url = wv.url ?: return
-        val host = Dusk.host(url) ?: return
-        if (!Dusk.unsure(host) || tab.dusked) return
-        val isDark = Dusk.look(wv) ?: return
-        if (wv.url != url || !Dusk.unsure(host)) return
-        tab.duskNative = isDark
-        if (!tab.isPrivate) Dusk.saw(host, isDark)
-        if (!isDark) {
-            val script = Dusk.script(appContext, host, light = true) ?: return
-            wv.evaluateJavascript(script, null)
-        }
+        val host = Dusk.host(wv.url) ?: return
+        if (tab.dusked || tab.duskNative != null || tab.failure != null) return
+        if (!wv.isAttachedToWindow || wv.width <= 0 || wv.height <= 0) return
+        // Document-start registration can miss the current navigation. The same
+        // idempotent engine measures this committed document, including a native
+        // dark page on a host where a previous page happened to be light.
+        Dusk.documentScript(appContext, host)?.let { wv.evaluateJavascript(it, null) }
     }
 
     internal fun onDuskMessage(tab: Tab, jsonStr: String) {
@@ -1292,7 +1309,12 @@ class Browser(val appContext: Context) : SyncHost {
                 }
             }
             tab.dusked = on
-            tab.webView?.setBackgroundColor(if (on) Color.rgb(23, 23, 23) else Color.TRANSPARENT)
+            // While Search darkens the page its canvas is dark too; otherwise it's the page's own.
+            if (on) {
+                tab.webView?.setBackgroundColor(Color.rgb(23, 23, 23))
+            } else if (!tab.loading && !tab.waking) {
+                tab.webView?.let { refreshPageCanvas(tab, it) }
+            }
             tab.webView?.evaluateJavascript(Dusk.tellFrames(on), null)
             mainHandler.postDelayed({ tab.readEdge() }, 150L)
             mainHandler.postDelayed({ tab.readEdge() }, 500L)
@@ -1507,7 +1529,7 @@ class Browser(val appContext: Context) : SyncHost {
             scripts.add(DocumentStartScript(YouTubeAds.skipperScript(appContext), Shield.youtubeOrigins))
         }
         val duskHost = Dusk.host(url)
-        Dusk.script(appContext, duskHost)?.let { scripts.add(DocumentStartScript(it)) }
+        Dusk.documentScript(appContext, duskHost)?.let { scripts.add(DocumentStartScript(it)) }
 
         val css = hidingCss(tab)
         if (css.isNotEmpty()) {
@@ -1691,6 +1713,7 @@ class Browser(val appContext: Context) : SyncHost {
                 if (css.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-hidden", css), null)
                 val shieldCss = Shield.cosmeticCssFor(url)
                 if (shieldCss.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-shield", shieldCss), null)
+                refreshPageCanvas(tab, view, url)
                 mainHandler.postDelayed({ duskLook(tab) }, 350L)
             }
 
@@ -1703,7 +1726,9 @@ class Browser(val appContext: Context) : SyncHost {
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     tab.hasCommittedPage = true
                     tab.address = url
-                    if (!tab.isPrivate) {
+                    // WebView can also finish a main-frame network error page.
+                    // Do not let a failed attempt replace a previously useful history destination.
+                    if (!tab.isPrivate && tab.failure == null) {
                         history.record(url, tab.title)
                     }
                     Favicons.fetch(view, url, tab.isPrivate) { bmp -> tab.icon = bmp }
@@ -1713,6 +1738,7 @@ class Browser(val appContext: Context) : SyncHost {
                     val shieldCss = Shield.cosmeticCssFor(url)
                     if (shieldCss.isNotEmpty()) wv.evaluateJavascript(Zap.sheetScript("search-shield", shieldCss), null)
                     duskLook(tab)
+                    refreshPageCanvas(tab, view, url)
                     tab.readEdge(force = true)
                     if (tab.id == activeId && !showingTabs) {
                         mainHandler.postDelayed({ tab.capture(Dusk.frameIsDark) }, 250L)
